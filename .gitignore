@@ -1,0 +1,28 @@
+# Local secrets and captured data (never commit)
+.secrets/
+*.har
+*.har.json
+captures/
+raw/
+secrets.yaml
+.env
+*.pdf
+!tests/fixtures/**/*.pdf
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Agent files
+AGENTS.md
+CLAUDE.md
+.claude/

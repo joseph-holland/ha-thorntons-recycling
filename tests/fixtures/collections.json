@@ -1,0 +1,13 @@
+{
+  "collections": [
+    {"liftDate": 1796746291000, "liftWeight": 12.0, "type": "240L Recycling", "vehicle_no": "TEST1"},
+    {"liftDate": 1796746291000, "liftWeight": 8.0, "type": "240L Recycling", "vehicle_no": "TEST1"},
+    {"liftDate": 1796121066000, "liftWeight": 50.0, "type": "240L Waste", "vehicle_no": "TEST1"},
+    {"liftDate": 1794915040000, "liftWeight": 60.0, "type": "240L Waste", "vehicle_no": "TEST1"},
+    {"liftDate": 1793352000000, "liftWeight": 6.5, "type": "140L Compost", "vehicle_no": "TEST2"},
+    {"liftDate": 1791286394000, "liftWeight": 20.0, "type": "240L Waste", "vehicle_no": "TEST2"},
+    {"liftDate": 1791286384000, "liftWeight": 0.0, "type": "240L Waste", "vehicle_no": "TEST2"},
+    {"liftDate": 1736935200000, "liftWeight": 30.0, "type": "240L Waste", "vehicle_no": "TEST3"},
+    {"liftDate": 1636463367000, "liftWeight": 40.0, "type": "240L Waste", "vehicle_no": "TEST3"}
+  ]
+}

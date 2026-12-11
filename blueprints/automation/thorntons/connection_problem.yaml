@@ -1,0 +1,51 @@
+blueprint:
+  name: Thorntons - connection or login problem
+  description: >-
+    Notifies you if Home Assistant hasn't been able to refresh from
+    Thorntons for a while. A rejected PIN also raises a repair in
+    Settings, where you can re-enter it.
+  domain: automation
+  source_url: https://github.com/joseph-holland/ha-thorntons-recycling/blob/main/blueprints/automation/thorntons/connection_problem.yaml
+  input:
+    connection_sensor:
+      name: Thorntons connection sensor
+      selector:
+        entity:
+          filter:
+            - integration: thorntons
+              domain: binary_sensor
+              device_class: connectivity
+    hours:
+      name: Notify after
+      default: 12
+      selector:
+        number:
+          min: 1
+          max: 72
+          unit_of_measurement: h
+    notify_device:
+      name: Phone to notify
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+triggers:
+  - trigger: state
+    entity_id: !input connection_sensor
+    to: "off"
+    for:
+      hours: !input hours
+  - trigger: state
+    entity_id: !input connection_sensor
+    to: "unavailable"
+    for:
+      hours: !input hours
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: "🗑️ Thorntons not updating"
+    message: >-
+      Home Assistant hasn't refreshed from Thorntons for a while. If the PIN changed,
+      re-enter it under Settings → Devices & services → Thorntons Recycling.

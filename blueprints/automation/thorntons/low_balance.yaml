@@ -1,0 +1,47 @@
+blueprint:
+  name: Thorntons - low balance warning
+  description: Notifies you when the Thorntons balance drops below the threshold set in the integration's options.
+  domain: automation
+  source_url: https://github.com/joseph-holland/ha-thorntons-recycling/blob/main/blueprints/automation/thorntons/low_balance.yaml
+  input:
+    low_balance_sensor:
+      name: Low balance sensor
+      selector:
+        entity:
+          filter:
+            - integration: thorntons
+              domain: binary_sensor
+              device_class: problem
+    balance_sensor:
+      name: Balance sensor
+      selector:
+        entity:
+          filter:
+            - integration: thorntons
+              domain: sensor
+              device_class: monetary
+    notify_device:
+      name: Phone to notify
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+triggers:
+  - trigger: state
+    entity_id: !input low_balance_sensor
+    from: "off"
+    to: "on"
+variables:
+  balance_entity: !input balance_sensor
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: "💶 Thorntons balance low"
+    message: >-
+      Balance is {{ states(balance_entity) }} {{ state_attr(balance_entity, 'unit_of_measurement') }}.
+      Top up at thorntonsrecycling.wis.ie/customer/paybills.
+    data:
+      clickAction: https://thorntonsrecycling.wis.ie/customer/paybills
+      url: https://thorntonsrecycling.wis.ie/customer/paybills

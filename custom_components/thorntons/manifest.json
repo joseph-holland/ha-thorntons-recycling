@@ -1,0 +1,14 @@
+{
+  "domain": "thorntons",
+  "name": "Thorntons Recycling",
+  "codeowners": ["@joseph-holland"],
+  "config_flow": true,
+  "after_dependencies": ["recorder"],
+  "documentation": "https://github.com/joseph-holland/ha-thorntons-recycling",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/joseph-holland/ha-thorntons-recycling/issues",
+  "loggers": ["custom_components.thorntons"],
+  "requirements": ["pypdf>=5.0.0"],
+  "version": "0.1.0"
+}

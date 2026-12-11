@@ -1,0 +1,101 @@
+# Example automations for Thorntons Recycling. Replace notify.mobile_app_phone
+# with your own notify action, and adjust entity ids if your account title
+# isn't "Thorntons Recycling". The blueprints in blueprints/automation/thorntons
+# do the same things with a UI form.
+
+- id: thorntons_bins_evening_before
+  alias: Thorntons - bins out tonight
+  triggers:
+    - trigger: time
+      at: "19:00:00"
+  conditions:
+    - condition: state
+      entity_id: binary_sensor.thorntons_recycling_collection_tomorrow
+      state: "on"
+  actions:
+    - action: notify.mobile_app_phone
+      data:
+        title: "🗑️ Bins tomorrow"
+        message: >-
+          {% set labels = {'general': '⚫ general waste', 'recycling': '🟢 recycling', 'organic': '🟤 compost'} %}
+          Put out the {{ state_attr('binary_sensor.thorntons_recycling_collection_tomorrow', 'waste_types')
+             | map('extract', labels) | join(' and ') }}.
+
+- id: thorntons_bins_morning_of
+  alias: Thorntons - bins today (morning)
+  triggers:
+    - trigger: time
+      at: "07:00:00"
+  conditions:
+    - condition: state
+      entity_id: binary_sensor.thorntons_recycling_collection_today
+      state: "on"
+  actions:
+    - action: notify.mobile_app_phone
+      data:
+        title: "🗑️ Bins today"
+        message: "Last chance to put the bins out."
+
+- id: thorntons_low_balance
+  alias: Thorntons - low balance
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.thorntons_recycling_low_balance
+      from: "off"
+      to: "on"
+  actions:
+    - action: notify.mobile_app_phone
+      data:
+        title: "💶 Thorntons balance low"
+        message: "Balance is €{{ states('sensor.thorntons_recycling_balance') }}."
+        data:
+          clickAction: https://thorntonsrecycling.wis.ie/customer/paybills
+
+- id: thorntons_heavy_bin
+  alias: Thorntons - heavy bin
+  mode: queued
+  triggers:
+    - trigger: event
+      event_type: thorntons_new_collection
+  conditions:
+    - condition: template
+      value_template: "{{ (trigger.event.data.weight_kg or 0) > 60 }}"
+  actions:
+    - action: notify.mobile_app_phone
+      data:
+        title: "🏋️ Heavy bin"
+        message: "The {{ trigger.event.data.bin }} weighed {{ trigger.event.data.weight_kg }} kg."
+
+- id: thorntons_monthly_summary
+  alias: Thorntons - monthly summary
+  triggers:
+    - trigger: time
+      at: "09:00:00"
+  conditions:
+    - condition: template
+      value_template: "{{ now().day == 1 }}"
+  actions:
+    - action: notify.mobile_app_phone
+      data:
+        title: "🗑️ Bins last month"
+        message: >-
+          {{ states('sensor.thorntons_recycling_all_bins_weight_last_month') }} kg collected
+          (⚫ {{ states('sensor.thorntons_recycling_general_waste_weight_last_month') }} kg,
+          🟢 {{ states('sensor.thorntons_recycling_recycling_weight_last_month') }} kg,
+          🟤 {{ states('sensor.thorntons_recycling_compost_weight_last_month') }} kg).
+          Balance €{{ states('sensor.thorntons_recycling_balance') }}.
+
+- id: thorntons_connection_problem
+  alias: Thorntons - not updating
+  triggers:
+    - trigger: state
+      entity_id: binary_sensor.thorntons_recycling_thorntons_connection
+      to: "off"
+      for: { hours: 12 }
+  actions:
+    - action: persistent_notification.create
+      data:
+        title: Thorntons Recycling isn't updating
+        message: >-
+          Home Assistant hasn't refreshed from Thorntons for 12 hours. If your PIN
+          changed, re-enter it under Settings → Devices & services.

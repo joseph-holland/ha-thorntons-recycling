@@ -1,0 +1,6 @@
+{
+  "transactions": [
+    {"amount": 50.0, "timestamp": 1796121000000, "type": "Visa Card", "type_code": "5", "type_description": "Front End Bill Payment"},
+    {"amount": 80.0, "timestamp": 1764188960000, "type": "Visa Card", "type_code": "5", "type_description": "Front End Bill Payment"}
+  ]
+}

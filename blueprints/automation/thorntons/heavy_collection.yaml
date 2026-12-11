@@ -1,0 +1,40 @@
+blueprint:
+  name: Thorntons - unusually heavy bin
+  description: >-
+    Notifies you when a newly reported lift weighs more than a threshold.
+    Triggered by the thorntons_new_collection event, fired once for each
+    new lift the integration sees.
+  domain: automation
+  source_url: https://github.com/joseph-holland/ha-thorntons-recycling/blob/main/blueprints/automation/thorntons/heavy_collection.yaml
+  input:
+    threshold:
+      name: Heavy above
+      default: 60
+      selector:
+        number:
+          min: 1
+          max: 200
+          unit_of_measurement: kg
+    notify_device:
+      name: Phone to notify
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: queued
+triggers:
+  - trigger: event
+    event_type: thorntons_new_collection
+variables:
+  threshold: !input threshold
+conditions:
+  - condition: template
+    value_template: "{{ (trigger.event.data.weight_kg or 0) > threshold }}"
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: "🏋️ Heavy bin"
+    message: >-
+      The {{ trigger.event.data.bin }} weighed {{ trigger.event.data.weight_kg }} kg
+      ({{ as_timestamp(trigger.event.data.lifted_at) | timestamp_custom('%a %-d %b') }}).

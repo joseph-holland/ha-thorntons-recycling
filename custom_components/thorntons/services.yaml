@@ -1,0 +1,23 @@
+refresh:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: thorntons
+import_calendar_pdf:
+  fields:
+    path:
+      required: true
+      example: /config/www/thorntons-calendar.pdf
+      selector:
+        text:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: thorntons
+clear_calendar:
+  fields:
+    config_entry_id:
+      selector:
+        config_entry:
+          integration: thorntons

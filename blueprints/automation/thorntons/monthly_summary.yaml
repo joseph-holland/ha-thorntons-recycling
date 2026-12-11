@@ -1,0 +1,66 @@
+blueprint:
+  name: Thorntons - monthly summary
+  description: On the 1st of each month, sends last month's bin weights and top-ups.
+  domain: automation
+  source_url: https://github.com/joseph-holland/ha-thorntons-recycling/blob/main/blueprints/automation/thorntons/monthly_summary.yaml
+  input:
+    total_last_month:
+      name: "'All bins weight last month' sensor"
+      selector:
+        entity:
+          filter:
+            - integration: thorntons
+              domain: sensor
+    general_last_month:
+      name: "'General waste weight last month' sensor"
+      selector:
+        entity:
+          filter:
+            - integration: thorntons
+              domain: sensor
+    charges_last_month:
+      name: "'Charges last month' sensor (optional)"
+      default: ""
+      selector:
+        entity:
+          filter:
+            - integration: thorntons
+              domain: sensor
+    balance_sensor:
+      name: Balance sensor
+      selector:
+        entity:
+          filter:
+            - integration: thorntons
+              domain: sensor
+              device_class: monetary
+    notify_device:
+      name: Phone to notify
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+triggers:
+  - trigger: time
+    at: "09:00:00"
+conditions:
+  - condition: template
+    value_template: "{{ now().day == 1 }}"
+variables:
+  total: !input total_last_month
+  general: !input general_last_month
+  charges: !input charges_last_month
+  balance: !input balance_sensor
+  diverted: >-
+    {% set t = states(total) | float(0) %}{% set g = states(general) | float(0) %}
+    {{ ((t - g) / t * 100) | round(0) if t > 0 else 'n/a' }}
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: "🗑️ Bins last month"
+    message: >-
+      {{ states(total) }} kg collected, {{ diverted }}% recycled or composted.
+      {% if charges and states(charges) not in ['unknown', 'unavailable'] %}Charges: {{ states(charges) }}. {% endif %}
+      Balance: {{ states(balance) }} {{ state_attr(balance, 'unit_of_measurement') }}.

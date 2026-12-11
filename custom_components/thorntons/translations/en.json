@@ -1,0 +1,126 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Thorntons Recycling account",
+        "description": "Use the account number and PIN you use in the Thorntons app. They're only sent to Thorntons.",
+        "data": { "account_number": "Account number", "pin": "PIN" }
+      },
+      "reauth_confirm": {
+        "title": "Re-enter your PIN",
+        "description": "Thorntons rejected the PIN for account {account}. Enter the current PIN.",
+        "data": { "pin": "PIN" }
+      }
+    },
+    "error": {
+      "invalid_auth": "Thorntons didn't accept that account number and PIN.",
+      "cannot_connect": "Couldn't reach Thorntons. Try again later.",
+      "unknown": "Thorntons returned an unexpected response."
+    },
+    "abort": {
+      "already_configured": "This account is already set up.",
+      "reauth_successful": "PIN updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Thorntons options",
+        "data": {
+          "scan_interval_hours": "Refresh every",
+          "low_balance_threshold": "Low balance warning below",
+          "import_statistics": "Import collection history into long-term statistics"
+        }
+      }
+    }
+  },
+  "entity": {
+    "binary_sensor": {
+      "collection_today": { "name": "Collection today" },
+      "collection_tomorrow": { "name": "Collection tomorrow" },
+      "bin_collection_today": { "name": "{bin} collection today" },
+      "bin_collection_tomorrow": { "name": "{bin} collection tomorrow" },
+      "low_balance": { "name": "Low balance" },
+      "api_connected": { "name": "Thorntons connection" }
+    },
+    "button": { "refresh": { "name": "Refresh" } },
+    "calendar": {
+      "all_collections": { "name": "Collections" },
+      "bin_calendar": { "name": "{bin} collections" }
+    },
+    "sensor": {
+      "balance": { "name": "Balance" },
+      "next_collection": { "name": "Next collection" },
+      "next_collection_type": {
+        "name": "Next collection type",
+        "state": {
+          "general": "General waste",
+          "recycling": "Recycling",
+          "organic": "Compost",
+          "glass": "Glass",
+          "other": "Other"
+        }
+      },
+      "days_until_next_collection": { "name": "Days until next collection" },
+      "next_bin_collection": { "name": "Next {bin} collection" },
+      "days_until_bin": { "name": "Days until {bin} collection" },
+      "diversion_this_year": { "name": "Recycled or composted this year" },
+      "diversion_365d": { "name": "Recycled or composted (365 days)" },
+      "last_top_up": { "name": "Last top-up" },
+      "last_top_up_date": { "name": "Last top-up date" },
+      "top_ups_this_month": { "name": "Top-ups this month" },
+      "top_ups_this_year": { "name": "Top-ups this year" },
+      "last_charge": { "name": "Last charge" },
+      "charges_this_month": { "name": "Charges this month" },
+      "charges_last_month": { "name": "Charges last month" },
+      "charges_this_year": { "name": "Charges this year" },
+      "charges_tracked": { "name": "Charges since tracking began" },
+      "last_refresh": { "name": "Last refresh" },
+      "top_up_page": { "name": "Top-up page" },
+      "bins": { "name": "Bins" },
+      "calendar_source": {
+        "name": "Calendar source",
+        "state": { "pdf": "Calendar PDF", "api_next_only": "Next collection only", "none": "None" }
+      },
+      "weight_this_week": { "name": "{bin} weight this week" },
+      "weight_this_month": { "name": "{bin} weight this month" },
+      "weight_last_month": { "name": "{bin} weight last month" },
+      "weight_this_year": { "name": "{bin} weight this year" },
+      "weight_last_year": { "name": "{bin} weight last year" },
+      "weight_30d": { "name": "{bin} weight (30 days)" },
+      "weight_90d": { "name": "{bin} weight (90 days)" },
+      "weight_365d": { "name": "{bin} weight (365 days)" },
+      "weight_lifetime": { "name": "{bin} weight (all time)" },
+      "collection_count": { "name": "{bin} collections" },
+      "average_weight": { "name": "{bin} average weight" },
+      "last_weight": { "name": "{bin} last weight" },
+      "last_collected": { "name": "{bin} last collected" }
+    }
+  },
+  "exceptions": {
+    "no_entry": { "message": "No loaded Thorntons account matches." },
+    "path_not_allowed": { "message": "{path} isn't in an allowed folder. Add it to allowlist_external_dirs or put the PDF under /config." },
+    "file_not_found": { "message": "{path} wasn't found." },
+    "pdf_parse_failed": { "message": "Couldn't read the calendar PDF: {error}" }
+  },
+  "services": {
+    "refresh": {
+      "name": "Refresh",
+      "description": "Fetch the latest balance and collections from Thorntons now.",
+      "fields": { "config_entry_id": { "name": "Account", "description": "Only refresh this account (default: all)." } }
+    },
+    "import_calendar_pdf": {
+      "name": "Import calendar PDF",
+      "description": "Read collection days from the annual calendar PDF downloaded from the Thorntons website.",
+      "fields": {
+        "path": { "name": "Path", "description": "Path to the PDF, e.g. /config/www/thorntons-calendar.pdf." },
+        "config_entry_id": { "name": "Account", "description": "Only import for this account (default: all)." }
+      }
+    },
+    "clear_calendar": {
+      "name": "Clear imported calendar",
+      "description": "Remove collection days imported from a PDF.",
+      "fields": { "config_entry_id": { "name": "Account", "description": "Only clear this account (default: all)." } }
+    }
+  }
+}

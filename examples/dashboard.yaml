@@ -1,0 +1,206 @@
+# Example dashboard. Generate one for your account with:
+#   python scripts/build_dashboard.py thorntons_recycling <statistic key>
+# The statistic key is the 10-character id in Developer tools > Statistics (search "thorntons:").
+title: Waste
+views:
+- title: Waste
+  path: waste
+  type: sections
+  max_columns: 3
+  sections:
+  - type: grid
+    cards:
+    - type: heading
+      heading: Bin days
+      icon: mdi:calendar
+    - type: markdown
+      content: '{% set p = ''sensor.thorntons_recycling_'' %}
+
+        {% set bins = [(''general_waste'',''⚫'',''General waste''),(''recycling'',''🟢'',''Recycling''),(''compost'',''🟤'',''Compost'')] %}
+
+        {% set n = states(p ~ ''days_until_next_collection'') %}
+
+        ### {% if n == ''0'' %}Bins today{% elif n == ''1'' %}Bins tomorrow{% elif n | is_number %}Next bins in {{ n }} days{% else %}No collection scheduled{% endif %}
+
+        | | Bin | Next | |
+
+        |---|---|---|---|
+
+        {% for key, icon, label in bins %}{% set d = states(p ~ ''next_'' ~ key ~ ''_collection'') %}{% set days = states(p ~ ''days_until_'' ~ key ~ ''_collection'') %}{% if d not in [''unknown'',''unavailable'']
+        %}| {{ icon }} | {{ label }} | {{ as_datetime(d).strftime(''%a %-d %b'') }} | {{ ''today'' if days == ''0'' else ''tomorrow'' if days == ''1'' else ''in '' ~ days ~ '' days'' }} |
+
+        {% endif %}{% endfor %}'
+    - type: tile
+      entity: sensor.thorntons_recycling_next_general_waste_collection
+      icon: mdi:trash-can
+      color: grey
+      name: General waste
+    - type: tile
+      entity: sensor.thorntons_recycling_next_recycling_collection
+      icon: mdi:recycle
+      color: green
+      name: Recycling
+    - type: tile
+      entity: sensor.thorntons_recycling_next_compost_collection
+      icon: mdi:sprout
+      color: brown
+      name: Compost
+    - type: calendar
+      entities:
+      - calendar.thorntons_recycling_collections
+      initial_view: dayGridMonth
+  - type: grid
+    cards:
+    - type: heading
+      heading: Account
+      icon: mdi:wallet
+    - type: tile
+      entity: sensor.thorntons_recycling_balance
+      color: primary
+      name: Balance
+    - type: button
+      name: Top up account
+      icon: mdi:credit-card-plus
+      tap_action:
+        action: url
+        url_path: https://thorntonsrecycling.wis.ie/customer/paybills
+      grid_options:
+        columns: 6
+        rows: 1
+      show_state: false
+    - type: tile
+      entity: binary_sensor.thorntons_recycling_low_balance
+      name: Low balance
+    - type: tile
+      entity: sensor.thorntons_recycling_last_top_up
+      name: Last top-up
+    - type: tile
+      entity: sensor.thorntons_recycling_top_ups_this_year
+      name: Top-ups this year
+    - type: tile
+      entity: sensor.thorntons_recycling_charges_this_month
+      name: Charges this month
+    - type: statistics-graph
+      title: Top-ups per month
+      entities:
+      - entity: thorntons:ACCOUNT_KEY_top_ups
+        name: Top-ups
+      period: month
+      days_to_show: 365
+      chart_type: bar
+      stat_types:
+      - change
+      hide_legend: false
+    - type: statistics-graph
+      title: Spending per year
+      entities:
+      - entity: thorntons:ACCOUNT_KEY_top_ups
+        name: Top-ups
+      period: year
+      days_to_show: 1825
+      chart_type: bar
+      stat_types:
+      - change
+      hide_legend: false
+  - type: grid
+    cards:
+    - type: heading
+      heading: Weights
+      icon: mdi:weight-kilogram
+    - type: statistics-graph
+      title: Kg collected per month
+      entities:
+      - entity: thorntons:ACCOUNT_KEY_general_weight
+        name: General waste
+      - entity: thorntons:ACCOUNT_KEY_recycling_weight
+        name: Recycling
+      - entity: thorntons:ACCOUNT_KEY_organic_weight
+        name: Compost
+      period: month
+      days_to_show: 365
+      chart_type: bar
+      stat_types:
+      - change
+      hide_legend: false
+    - type: statistics-graph
+      title: Kg collected per year
+      entities:
+      - entity: thorntons:ACCOUNT_KEY_general_weight
+        name: General waste
+      - entity: thorntons:ACCOUNT_KEY_recycling_weight
+        name: Recycling
+      - entity: thorntons:ACCOUNT_KEY_organic_weight
+        name: Compost
+      period: year
+      days_to_show: 1825
+      chart_type: bar
+      stat_types:
+      - change
+      hide_legend: false
+    - type: markdown
+      content: '{% set p = ''sensor.thorntons_recycling_'' %}**{{ states(p ~ ''recycled_or_composted_this_year'') }}%** of your bin weight was recycled or composted this year ({{ states(p ~ ''recycled_or_composted_365_days'')
+        }}% over the last 365 days).
+
+
+        This year: ⚫ {{ states(p ~ ''general_waste_weight_this_year'') | float(0) | round(0) }} kg · 🟢 {{ states(p ~ ''recycling_weight_this_year'') | float(0) | round(0) }} kg · 🟤 {{ states(p ~ ''compost_weight_this_year'')
+        | float(0) | round(0) }} kg'
+  - type: grid
+    cards:
+    - type: heading
+      heading: Recent collections
+      icon: mdi:history
+    - type: tile
+      entity: sensor.thorntons_recycling_general_waste_last_collected
+      icon: mdi:trash-can
+      color: grey
+      name: General waste last lifted
+    - type: tile
+      entity: sensor.thorntons_recycling_general_waste_last_weight
+      icon: mdi:weight-kilogram
+      color: grey
+      name: General waste weight
+    - type: tile
+      entity: sensor.thorntons_recycling_recycling_last_collected
+      icon: mdi:recycle
+      color: green
+      name: Recycling last lifted
+    - type: tile
+      entity: sensor.thorntons_recycling_recycling_last_weight
+      icon: mdi:weight-kilogram
+      color: green
+      name: Recycling weight
+    - type: tile
+      entity: sensor.thorntons_recycling_compost_last_collected
+      icon: mdi:sprout
+      color: brown
+      name: Compost last lifted
+    - type: tile
+      entity: sensor.thorntons_recycling_compost_last_weight
+      icon: mdi:weight-kilogram
+      color: brown
+      name: Compost weight
+    - type: tile
+      entity: sensor.thorntons_recycling_all_bins_weight_this_month
+      icon: mdi:weight-kilogram
+      name: This month
+    - type: tile
+      entity: sensor.thorntons_recycling_all_bins_weight_last_month
+      icon: mdi:weight-kilogram
+      name: Last month
+  - type: grid
+    cards:
+    - type: heading
+      heading: Status
+      icon: mdi:information-outline
+    - type: tile
+      entity: binary_sensor.thorntons_recycling_thorntons_connection
+      name: Thorntons connection
+    - type: tile
+      entity: sensor.thorntons_recycling_last_refresh
+      name: Last refresh
+    - type: tile
+      entity: sensor.thorntons_recycling_calendar_source
+      name: Calendar
+    - type: tile
+      entity: button.thorntons_recycling_refresh
+      name: Refresh now

@@ -1,0 +1,54 @@
+blueprint:
+  name: Thorntons - bin collection reminder
+  description: >-
+    Reminds you to put the bins out, either the evening before or on the
+    morning of a collection. Uses the Thorntons "collection tomorrow" or
+    "collection today" binary sensor, which lists the bins in its
+    waste_types attribute.
+  domain: automation
+  source_url: https://github.com/joseph-holland/ha-thorntons-recycling/blob/main/blueprints/automation/thorntons/collection_reminder.yaml
+  input:
+    collection_sensor:
+      name: Collection sensor
+      description: "'Collection tomorrow' for an evening reminder, 'Collection today' for a morning one."
+      selector:
+        entity:
+          filter:
+            - integration: thorntons
+              domain: binary_sensor
+    reminder_time:
+      name: Time
+      default: "19:00:00"
+      selector:
+        time: {}
+    notify_device:
+      name: Phone to notify
+      selector:
+        device:
+          filter:
+            - integration: mobile_app
+mode: single
+triggers:
+  - trigger: time
+    at: !input reminder_time
+conditions:
+  - condition: state
+    entity_id: !input collection_sensor
+    state: "on"
+variables:
+  sensor: !input collection_sensor
+  labels:
+    general: "⚫ general waste"
+    recycling: "🟢 recycling"
+    organic: "🟤 compost"
+    glass: "🔵 glass"
+    other: "other"
+  bins: >-
+    {{ state_attr(sensor, 'waste_types') | map('extract', labels) | list | join(' and ') }}
+  when: "{{ 'tomorrow' if 'tomorrow' in sensor else 'today' }}"
+actions:
+  - domain: mobile_app
+    type: notify
+    device_id: !input notify_device
+    title: "🗑️ Bins {{ when }}"
+    message: "Put out the {{ bins }}."
