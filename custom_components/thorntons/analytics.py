@@ -243,3 +243,26 @@ def reconcile_charges(
                 charge.amount = round(charge.amount - taken, 2)
                 credit -= taken
     return [c for c in charges if c.amount > CHARGE_TOLERANCE]
+
+
+def compact_balances(
+    balances: list[BalancePoint], transactions: Iterable[Transaction], older_than: datetime | None = None
+) -> list[BalancePoint]:
+    """Drop readings in the middle of a run of identical balances with no payments.
+
+    Such a reading can't change any inferred charge while the payment
+    history is complete, so removing it keeps the list from growing by four
+    entries a day forever. Only readings before ``older_than`` are
+    compacted: a payment listed late would otherwise land in a merged
+    interval and change which charges its credit cancels.
+    """
+    paid = [t.at for t in transactions if t.kind in (TransactionKind.TOP_UP, TransactionKind.REFUND)]
+    ordered = sorted(balances, key=lambda b: b.at)
+    kept: list[BalancePoint] = []
+    for i, point in enumerate(ordered):
+        if 0 < i < len(ordered) - 1 and (older_than is None or ordered[i + 1].at < older_than):
+            before, after = kept[-1], ordered[i + 1]
+            if before.balance == point.balance == after.balance and not any(before.at < at <= after.at for at in paid):
+                continue
+        kept.append(point)
+    return kept

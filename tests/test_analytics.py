@@ -209,3 +209,14 @@ def test_next_collections_day_switch() -> None:
     ]
     assert next_collections(schedule, date(2026, 12, 11))[None] == date(2026, 12, 11)
     assert next_collections(schedule, date(2026, 12, 11), include_today=False)[None] == date(2026, 12, 15)
+
+
+def test_compact_balances_keeps_charge_maths() -> None:
+    from custom_components.thorntons.analytics import compact_balances
+
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    readings = [BalancePoint(t0 + timedelta(hours=6 * i), b) for i, b in enumerate([40, 40, 40, 40, 33.8, 33.8, 90.0])]
+    payments = [_payment(t0 + timedelta(hours=33), 56.2)]
+    compacted = compact_balances(readings, payments)
+    assert len(compacted) < len(readings)
+    assert reconcile_charges(compacted, payments) == reconcile_charges(readings, payments)

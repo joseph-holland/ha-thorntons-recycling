@@ -24,13 +24,13 @@ BACKOFF_BASE: Final = timedelta(minutes=15)
 BACKOFF_MAX: Final = timedelta(hours=6)
 
 STORAGE_VERSION: Final = 1
-# Balance readings younger than this are re-reconciled against the payment
-# history on every refresh; older intervals are finalised into the charge
-# ledger (the payment history only covers about 12 months).
-CHARGE_FINALISE_AFTER: Final = timedelta(days=35)
 # A fetched lift history this much smaller than the cache is treated as a
 # glitch rather than as deletions.
 HISTORY_SHRINK_LIMIT: Final = 0.8
+
+# Runs of unchanged balance readings are compacted only once they're older
+# than this, long after any payment could still turn up late in the history.
+BALANCE_COMPACT_AFTER: Final = timedelta(days=90)
 
 CONF_DAY_SWITCH: Final = "day_switch_time"
 DEFAULT_DAY_SWITCH: Final = "10:00:00"

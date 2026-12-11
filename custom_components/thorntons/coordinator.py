@@ -13,7 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import statistics as stats
-from .analytics import reconcile_charges
+from .analytics import compact_balances, reconcile_charges
 from .api import (
     ThorntonsApiError,
     ThorntonsAuthError,
@@ -24,7 +24,7 @@ from .api import (
 from .const import (
     BACKOFF_BASE,
     BACKOFF_MAX,
-    CHARGE_FINALISE_AFTER,
+    BALANCE_COMPACT_AFTER,
     CONF_IMPORT_STATISTICS,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_HOURS,
@@ -43,6 +43,7 @@ from .models import (
     WasteType,
     account_key,
     mask_account,
+    to_ms,
 )
 from .storage import ThorntonsStore
 
@@ -58,7 +59,7 @@ class ThorntonsData:
     account: AccountSummary
     state: SyncState
     charges: list[InferredCharge]
-    """Finalised plus recently reconciled charges, oldest first."""
+    """Charges inferred from the balance readings, oldest first."""
 
     @property
     def schedule(self) -> list[CollectionDay]:
@@ -96,8 +97,28 @@ def merge_collections(cached: dict[str, Collection], fetched: list[Collection]) 
 
 
 def merge_transactions(cached: dict[str, Transaction], fetched: list[Transaction]) -> dict[str, Transaction]:
-    """Union the payment history with the cache (the API only returns about 12 months)."""
-    merged = dict(cached)
+    """Union the payment history with the cache.
+
+    The API only returns about 12 months, so older payments live on in the
+    cache; charge reconciliation needs them. A cached payment matching a
+    fetched one to the second (same code and amount) but under a different
+    key is the same payment cached with 0.1.0's second-precision key, and is
+    replaced rather than kept twice.
+    """
+    fetched_keys = {t.key for t in fetched}
+    fetched_seconds = {(int(t.at.timestamp()), t.type_code, t.amount, t.seq) for t in fetched}
+
+    def legacy_duplicate(key: str, t: Transaction) -> bool:
+        # Only entries cached by 0.1.0 have whole-second times; modern keys
+        # keep milliseconds, so two real payments in one second both survive.
+        whole_second = to_ms(t.at) % 1000 == 0
+        return (
+            whole_second
+            and key not in fetched_keys
+            and (int(t.at.timestamp()), t.type_code, t.amount, t.seq) in fetched_seconds
+        )
+
+    merged = {k: t for k, t in cached.items() if not legacy_duplicate(k, t)}
     merged.update({t.key: t for t in fetched})
     return merged
 
@@ -151,7 +172,8 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
 
     def _snapshot(self, account: AccountSummary) -> ThorntonsData:
         recent = reconcile_charges(self.sync.balances, self.sync.transactions.values())
-        return ThorntonsData(account=account, state=self.sync, charges=[*self.sync.charges, *recent])
+        # Charges are recomputed from every reading and every cached payment
+        return ThorntonsData(account=account, state=self.sync, charges=recent)
 
     async def _async_update_data(self) -> ThorntonsData:
         if not self._loaded:
@@ -165,6 +187,11 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
             raise UpdateFailed(str(err)) from err
 
         now = dt_util.utcnow()
+        if not self.sync.imported_hours and self.sync.collections:
+            # Upgrading from 0.1.0, which didn't record imported hours: take
+            # them from the cache before it's replaced, so lifts the provider
+            # has since removed still get their recorder rows corrected.
+            self.sync.imported_hours = stats.imported_hours(self._build_series(self.sync.account))
         first_sync = not self.sync.collections
         previous_keys = set(self.sync.collections)
         self.sync.collections = merge_collections(self.sync.collections, collections)
@@ -174,7 +201,9 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
         if account.balance is not None:
             self.sync.balances.append(BalancePoint(now, account.balance))
             self.sync.tracking_since = self.sync.tracking_since or now
-            self._finalise_charges(now)
+            self.sync.balances = compact_balances(
+                self.sync.balances, self.sync.transactions.values(), older_than=now - BALANCE_COMPACT_AFTER
+            )
 
         self.sync.account = account
         self._merge_api_next_collection(account, dt_util.now().date())
@@ -200,21 +229,6 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
         await self._async_import_statistics(data)
         return data
 
-    def _finalise_charges(self, now: datetime) -> None:
-        """Move balance intervals older than the reconciliation window into the ledger.
-
-        Recent intervals stay open so late-arriving payments can still
-        correct them; old ones are fixed because the payment history only
-        reaches back about a year.
-        """
-        cutoff = now - CHARGE_FINALISE_AFTER
-        old = [b for b in self.sync.balances if b.at <= cutoff]
-        if len(old) < 2:
-            return
-        self.sync.charges.extend(reconcile_charges(old, self.sync.transactions.values()))
-        # Keep the last finalised reading as the anchor for the next interval.
-        self.sync.balances = [old[-1], *(b for b in self.sync.balances if b.at > cutoff)]
-
     def _merge_api_next_collection(self, account: AccountSummary, today: date) -> None:
         """Add the API's next collection, unless an imported PDF covers that day.
 
@@ -234,15 +248,7 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
             return
         if "recorder" not in self.hass.config.components:
             return
-        series = stats.build_statistics(
-            self.key,
-            self.config_entry.title,
-            self.sync.collections.values(),
-            self.sync.transactions.values(),
-            data.charges,
-            data.account.currency,
-            self.sync.imported_hours,
-        )
+        series = self._build_series(data.account)
         fingerprint = stats.fingerprint(series)
         if fingerprint == self._stats_fingerprint:
             return
@@ -250,6 +256,17 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
         self._stats_fingerprint = fingerprint
         self.sync.imported_hours = stats.imported_hours(series)
         await self.store.async_save(self.sync)
+
+    def _build_series(self, account: AccountSummary | None) -> list[stats.Series]:
+        return stats.build_statistics(
+            self.key,
+            self.config_entry.title,
+            self.sync.collections.values(),
+            self.sync.transactions.values(),
+            reconcile_charges(self.sync.balances, self.sync.transactions.values()),
+            account.currency if account else None,
+            self.sync.imported_hours,
+        )
 
     async def async_set_schedule(self, days: list[CollectionDay], coverage: tuple[date, date], source: str) -> None:
         """Replace the schedule with a parsed PDF, authoritative over ``coverage``."""

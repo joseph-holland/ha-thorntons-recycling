@@ -193,8 +193,8 @@ class Collection:
     def from_store(cls, data: dict[str, Any]) -> Collection:
         return cls(
             lifted_at=_stored_time(data),
-            weight_kg=data.get("w"),
-            raw_type=data["type"],
+            weight_kg=float(data["w"]) if data.get("w") is not None else None,
+            raw_type=str(data["type"]),
             vehicle=data.get("veh"),
             seq=data.get("seq", 0),
         )
@@ -371,9 +371,11 @@ class SyncState:
     """First and last day the imported PDF covers; it's authoritative inside this range."""
     account: AccountSummary | None = None
     balances: list[BalancePoint] = field(default_factory=list)
-    """Recent balance readings, not yet finalised into ``charges``."""
-    charges: list[InferredCharge] = field(default_factory=list)
-    """Finalised charges (older than the reconciliation window)."""
+    """Balance readings since tracking began (runs of unchanged readings are compacted).
+
+    Charges are always recomputed from these plus the cached payments, never
+    stored, so a late-listed payment can't leave a charge locked in.
+    """
     tracking_since: datetime | None = None
     imported_hours: dict[str, list[int]] = field(default_factory=dict)
     """Statistic id -> hour starts (epoch s) already imported, for reconciling removed rows."""

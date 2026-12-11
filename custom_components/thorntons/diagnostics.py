@@ -44,7 +44,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, entry: Thornto
             "transactions": len(sync.transactions),
             "transaction_codes": dict(Counter(f"{t.type_code}:{t.description}" for t in sync.transactions.values())),
             "balance_points": len(sync.balances),
-            "inferred_charges": len(sync.charges),
+            "inferred_charges": len(coordinator.data.charges) if coordinator.data else 0,
         },
         "schedule": {
             "source": sync.schedule_source,

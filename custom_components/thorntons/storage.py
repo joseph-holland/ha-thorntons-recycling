@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 import logging
@@ -17,7 +18,6 @@ from .models import (
     BalancePoint,
     Collection,
     CollectionDay,
-    InferredCharge,
     SyncState,
     Transaction,
 )
@@ -46,6 +46,14 @@ def _rows[T](data: dict[str, Any], section: str, parse: Callable[[dict[str, Any]
     return parsed
 
 
+def _collection(row: dict[str, Any]) -> Collection:
+    """Parse a cached lift, rejecting non-finite weights (inside the row guard)."""
+    c = Collection.from_store(row)
+    if not _finite(c.weight_kg):
+        raise ValueError("non-finite weight")
+    return c
+
+
 def _finite(value: float | None) -> bool:
     return value is None or math.isfinite(value)
 
@@ -72,15 +80,15 @@ class ThorntonsStore:
             return state
         # Each section is recovered independently, so one bad row can't
         # throw away the inferred charge ledger, which can't be re-fetched.
-        for c in _rows(data, "collections", Collection.from_store):
-            if _finite(c.weight_kg):
-                state.collections[c.key] = c
+        for c in _rows(data, "collections", _collection):
+            state.collections[c.key] = c
         for t in _rows(data, "transactions", Transaction.from_store):
             if _finite(t.amount):
                 state.transactions[t.key] = t
         state.schedule = _rows(data, "schedule", CollectionDay.from_store)
         state.balances = [b for b in _rows(data, "balances", BalancePoint.from_store) if _finite(b.balance)]
-        state.charges = [c for c in _rows(data, "charges", InferredCharge.from_store) if _finite(c.amount)]
+        # 0.1.0 stored inferred charges; they're now always recomputed from the
+        # balance readings (all of which 0.1.0 kept), so the old ledger is dropped.
         state.schedule_source = data.get("schedule_source") if isinstance(data.get("schedule_source"), str) else None
         state.schedule_imported_at = _time(data.get("schedule_imported_at"))
         state.tracking_since = _time(data.get("tracking_since"))
@@ -103,6 +111,14 @@ class ThorntonsStore:
             }
         if state.tracking_since is None and state.balances:
             state.tracking_since = state.balances[0].at
+        if state.schedule_coverage is None and state.schedule_source:
+            # 0.1.0 imported PDFs without recording their coverage: derive it
+            # from the PDF days (whole months, as the calendar shows them).
+            pdf_days = [d.day for d in state.schedule if d.source == "pdf"]
+            if pdf_days:
+                first, last = min(pdf_days), max(pdf_days)
+                month_end = date(last.year, last.month, calendar.monthrange(last.year, last.month)[1])
+                state.schedule_coverage = (first.replace(day=1), month_end)
         return state
 
     @staticmethod
@@ -116,7 +132,6 @@ class ThorntonsStore:
             "schedule_coverage": [d.isoformat() for d in state.schedule_coverage] if state.schedule_coverage else None,
             "account": state.account.to_store() if state.account else None,
             "balances": [b.to_store() for b in state.balances],
-            "charges": [c.to_store() for c in state.charges],
             "tracking_since": int(state.tracking_since.timestamp()) if state.tracking_since else None,
             "imported_hours": state.imported_hours,
             "last_success": int(state.last_success.timestamp()) if state.last_success else None,
