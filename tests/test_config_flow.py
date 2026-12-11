@@ -76,6 +76,10 @@ async def test_reauth(hass: HomeAssistant, mock_entry, mock_client) -> None:
     assert result["type"] is FlowResultType.ABORT
     assert result["reason"] == "reauth_successful"
     assert mock_entry.data["pin"] == "4321"
+    # The reauth reloads the entry in the background; let it finish and clean up.
+    await hass.async_block_till_done()
+    await hass.config_entries.async_unload(mock_entry.entry_id)
+    await hass.async_block_till_done()
 
 
 async def test_options_flow(hass: HomeAssistant, mock_entry, mock_client) -> None:
