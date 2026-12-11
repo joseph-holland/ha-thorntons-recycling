@@ -6,7 +6,7 @@ models can be lifted out into a standalone package later.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from enum import StrEnum
 import hashlib
@@ -30,6 +30,14 @@ WASTE_TYPE_LABELS: dict[WasteType, str] = {
     WasteType.ORGANIC: "Compost",
     WasteType.GLASS: "Glass",
     WasteType.OTHER: "Other",
+}
+
+WASTE_TYPE_ICONS: dict[WasteType, str] = {
+    WasteType.GENERAL: "mdi:trash-can",
+    WasteType.RECYCLING: "mdi:recycle",
+    WasteType.ORGANIC: "mdi:leaf",
+    WasteType.GLASS: "mdi:bottle-soda",
+    WasteType.OTHER: "mdi:delete-variant",
 }
 
 _TYPE_PATTERNS: tuple[tuple[re.Pattern[str], WasteType], ...] = (
@@ -64,10 +72,11 @@ def bin_size_litres(raw: str | None) -> int | None:
 
 
 def account_key(account_number: str) -> str:
-    """Return a stable, non-reversible short id for an account.
+    """Return a stable, pseudonymous short id for an account.
 
-    Used in unique ids and statistic ids so the full account number never
-    appears in entity ids, statistics or logs.
+    Used in unique ids and statistic ids so the account number doesn't
+    appear literally in entity ids, statistics or logs. Account numbers are
+    short, so this hides them from casual view; it isn't strong anonymisation.
     """
     digest = hashlib.sha256(f"thorntons:{account_number}".encode()).hexdigest()
     return digest[:10]
@@ -76,6 +85,22 @@ def account_key(account_number: str) -> str:
 def mask_account(account_number: str) -> str:
     """Return an account number masked for display, e.g. ``****42``."""
     return f"****{account_number[-2:]}" if len(account_number) > 2 else "****"
+
+
+def to_ms(at: datetime) -> int:
+    """Epoch milliseconds, the provider's own precision."""
+    return round(at.timestamp() * 1000)
+
+
+def from_ms(value: int) -> datetime:
+    return datetime.fromtimestamp(value / 1000, tz=UTC)
+
+
+def _stored_time(data: dict[str, Any]) -> datetime:
+    """Read a stored time: ``ms`` (current) or ``t`` in seconds (version 0.1.0 caches)."""
+    if "ms" in data:
+        return from_ms(int(data["ms"]))
+    return datetime.fromtimestamp(int(data["t"]), tz=UTC)
 
 
 def epoch_ms_to_utc(value: int | float) -> datetime:
@@ -103,6 +128,32 @@ class AccountSummary:
             return None
         return normalise_waste_type(self.next_collection_raw_type)
 
+    def to_store(self) -> dict[str, Any]:
+        """Cache the summary so cached entities keep working during an outage."""
+        return {
+            "balance": self.balance,
+            "currency": self.currency,
+            "bins": list(self.bins),
+            "waste_types": sorted(t.value for t in self.waste_types),
+            "route": self.calendar_route,
+            "next_date": self.next_collection_date.isoformat() if self.next_collection_date else None,
+            "next_type": self.next_collection_raw_type,
+            "status": self.status,
+        }
+
+    @classmethod
+    def from_store(cls, data: dict[str, Any]) -> AccountSummary:
+        return cls(
+            balance=float(data["balance"]) if data.get("balance") is not None else None,
+            currency=data.get("currency"),
+            bins=tuple(str(b) for b in data.get("bins") or ()),
+            waste_types=frozenset(WasteType(t) for t in data.get("waste_types") or ()),
+            calendar_route=data.get("route"),
+            next_collection_date=date.fromisoformat(data["next_date"]) if data.get("next_date") else None,
+            next_collection_raw_type=data.get("next_type"),
+            status=data.get("status"),
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class Collection:
@@ -122,11 +173,16 @@ class Collection:
     @property
     def key(self) -> str:
         """Deduplication key, stable across fetches."""
-        return f"{int(self.lifted_at.timestamp())}|{self.raw_type}|{self.seq}"
+        return f"{to_ms(self.lifted_at)}|{self.raw_type}|{self.seq}"
+
+    @property
+    def group(self) -> tuple[int, str]:
+        """Lifts sharing a timestamp and bin type (e.g. two recycling bins)."""
+        return (to_ms(self.lifted_at), self.raw_type)
 
     def to_store(self) -> dict[str, Any]:
         return {
-            "t": int(self.lifted_at.timestamp()),
+            "ms": to_ms(self.lifted_at),
             "w": self.weight_kg,
             "type": self.raw_type,
             "veh": self.vehicle,
@@ -136,7 +192,7 @@ class Collection:
     @classmethod
     def from_store(cls, data: dict[str, Any]) -> Collection:
         return cls(
-            lifted_at=datetime.fromtimestamp(data["t"], tz=UTC),
+            lifted_at=_stored_time(data),
             weight_kg=data.get("w"),
             raw_type=data["type"],
             vehicle=data.get("veh"),
@@ -195,11 +251,11 @@ class Transaction:
 
     @property
     def key(self) -> str:
-        return f"{int(self.at.timestamp())}|{self.type_code}|{self.amount}|{self.seq}"
+        return f"{to_ms(self.at)}|{self.type_code}|{self.amount}|{self.seq}"
 
     def to_store(self) -> dict[str, Any]:
         return {
-            "t": int(self.at.timestamp()),
+            "ms": to_ms(self.at),
             "amount": self.amount,
             "method": self.method,
             "code": self.type_code,
@@ -210,8 +266,8 @@ class Transaction:
     @classmethod
     def from_store(cls, data: dict[str, Any]) -> Transaction:
         return cls(
-            at=datetime.fromtimestamp(data["t"], tz=UTC),
-            amount=data["amount"],
+            at=_stored_time(data),
+            amount=float(data["amount"]),
             method=data.get("method"),
             type_code=data.get("code"),
             description=data.get("desc"),
@@ -243,26 +299,40 @@ class BalancePoint:
     balance: float
 
     def to_store(self) -> dict[str, Any]:
-        return asdict(self) | {"at": int(self.at.timestamp())}
+        return {"at": int(self.at.timestamp()), "balance": self.balance}
 
     @classmethod
     def from_store(cls, data: dict[str, Any]) -> BalancePoint:
-        return cls(datetime.fromtimestamp(data["at"], tz=UTC), data["balance"])
+        return cls(datetime.fromtimestamp(int(data["at"]), tz=UTC), float(data["balance"]))
 
 
 @dataclass(slots=True)
 class InferredCharge:
-    """A drop in balance not explained by a top-up between two observations."""
+    """A fall in balance that payments don't explain, between two observations.
+
+    ``at`` is when the fall was observed; the charge happened somewhere in
+    ``(since, at]``.
+    """
 
     at: datetime
     amount: float
+    since: datetime | None = None
 
     def to_store(self) -> dict[str, Any]:
-        return {"at": int(self.at.timestamp()), "amount": self.amount}
+        return {
+            "at": int(self.at.timestamp()),
+            "amount": self.amount,
+            "since": int(self.since.timestamp()) if self.since else None,
+        }
 
     @classmethod
     def from_store(cls, data: dict[str, Any]) -> InferredCharge:
-        return cls(datetime.fromtimestamp(data["at"], tz=UTC), data["amount"])
+        since = data.get("since")
+        return cls(
+            datetime.fromtimestamp(int(data["at"]), tz=UTC),
+            float(data["amount"]),
+            datetime.fromtimestamp(int(since), tz=UTC) if since else None,
+        )
 
 
 def assign_sequence[T](items: list[T], key: Any) -> list[T]:
@@ -297,6 +367,14 @@ class SyncState:
     schedule: list[CollectionDay] = field(default_factory=list)
     schedule_source: str | None = None
     schedule_imported_at: datetime | None = None
+    schedule_coverage: tuple[date, date] | None = None
+    """First and last day the imported PDF covers; it's authoritative inside this range."""
+    account: AccountSummary | None = None
     balances: list[BalancePoint] = field(default_factory=list)
+    """Recent balance readings, not yet finalised into ``charges``."""
     charges: list[InferredCharge] = field(default_factory=list)
+    """Finalised charges (older than the reconciliation window)."""
+    tracking_since: datetime | None = None
+    imported_hours: dict[str, list[int]] = field(default_factory=dict)
+    """Statistic id -> hour starts (epoch s) already imported, for reconciling removed rows."""
     last_success: datetime | None = None

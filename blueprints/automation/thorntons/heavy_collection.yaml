@@ -7,6 +7,13 @@ blueprint:
   domain: automation
   source_url: https://github.com/joseph-holland/ha-thorntons-recycling/blob/main/blueprints/automation/thorntons/heavy_collection.yaml
   input:
+    account:
+      name: Account (optional)
+      description: Only alert for this Thorntons account. Leave empty for all accounts.
+      default: ""
+      selector:
+        config_entry:
+          integration: thorntons
     threshold:
       name: Heavy above
       default: 60
@@ -27,9 +34,12 @@ triggers:
     event_type: thorntons_new_collection
 variables:
   threshold: !input threshold
+  account: !input account
 conditions:
   - condition: template
-    value_template: "{{ (trigger.event.data.weight_kg or 0) > threshold }}"
+    value_template: >-
+      {{ (trigger.event.data.weight_kg or 0) > threshold
+         and (not account or trigger.event.data.config_entry_id == account) }}
 actions:
   - domain: mobile_app
     type: notify

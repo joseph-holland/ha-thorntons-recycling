@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 
 from custom_components.thorntons.models import Collection, InferredCharge, Transaction
-from custom_components.thorntons.statistics import build_statistics, fingerprint, hourly_sums
+from custom_components.thorntons.statistics import build_statistics, fingerprint, hourly_sums, imported_hours
 
 
 def test_hourly_sums_bucket_and_accumulate() -> None:
@@ -54,3 +54,28 @@ def test_build_statistics_series() -> None:
 
 def test_fingerprint_is_deterministic() -> None:
     assert fingerprint(_series()) == fingerprint(_series())
+
+
+def test_removed_hours_are_zeroed_with_sum_carried() -> None:
+    """Codex #9: an hour imported before but now empty gets a zero-change row."""
+    gone = int(datetime(2026, 11, 1, 10, tzinfo=UTC).timestamp())
+    rows = hourly_sums([(datetime(2026, 12, 1, 10, tzinfo=UTC), 50.0)], [gone])
+    assert [(r["state"], r["sum"]) for r in rows] == [(0.0, 0.0), (50.0, 50.0)]
+
+
+def test_stream_that_disappears_is_zeroed() -> None:
+    first = build_statistics(
+        "abc123", "T", [Collection(datetime(2026, 12, 1, 10, tzinfo=UTC), 5.0, "Glass")], [], [], "EUR"
+    )
+    previous = imported_hours(first)
+    second = {m["statistic_id"]: rows for m, rows in build_statistics("abc123", "T", [], [], [], "EUR", previous)}
+    assert [r["sum"] for r in second["thorntons:abc123_glass_weight"]] == [0.0]
+
+
+def test_fingerprint_includes_metadata() -> None:
+    """Codex #18."""
+    collections = [Collection(datetime(2026, 12, 1, 10, tzinfo=UTC), 5.0, "240L Waste")]
+    transactions = [Transaction(datetime(2026, 12, 1, tzinfo=UTC), 50.0, "Visa Card", "5", "Payment")]
+    eur = build_statistics("k", "T", collections, transactions, [], "EUR")
+    gbp = build_statistics("k", "T", collections, transactions, [], "GBP")
+    assert fingerprint(eur) != fingerprint(gbp)

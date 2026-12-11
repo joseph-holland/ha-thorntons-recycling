@@ -22,6 +22,7 @@ import re
 from pypdf import PdfReader
 from pypdf.generic import ContentStream
 
+from .const import PDF_MAX_BYTES, PDF_MAX_OPERATIONS, PDF_MAX_PAGES
 from .models import CollectionDay, WasteType, normalise_waste_type
 
 MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
@@ -67,6 +68,18 @@ class CalendarParseResult:
     months: list[tuple[int, int]]
     legend: dict[str, WasteType]
     warnings: list[str] = field(default_factory=list)
+    problems: list[str] = field(default_factory=list)
+    """Signs the extraction is incomplete; import refuses these unless told otherwise."""
+
+    @property
+    def coverage(self) -> tuple[date, date]:
+        """First and last day of the months the calendar shows."""
+        first_year, first_month = min(self.months)
+        last_year, last_month = max(self.months)
+        return (
+            date(first_year, first_month, 1),
+            date(last_year, last_month, calendar.monthrange(last_year, last_month)[1]),
+        )
 
     @property
     def first_day(self) -> date | None:
@@ -154,30 +167,75 @@ def _numbers(args: list) -> list[float]:
     return out
 
 
-def _filled_rects(reader: PdfReader, page) -> list[_Rect]:
-    """Collect every filled rectangle on the page in page coordinates."""
+_DEVICE_SPACES = {"/DeviceGray": 1, "/DeviceRGB": 3, "/DeviceCMYK": 4, "/G": 1, "/RGB": 3, "/CMYK": 4}
+_INITIAL = {1: (0.0, 0.0, 0.0), 3: (0.0, 0.0, 0.0), 4: (0.0, 0.0, 0.0)}
+
+
+def _space_components(page, name: str) -> int | None:
+    """Number of colour components for a colour space, or None if unsupported.
+
+    Device spaces and ICC-based spaces (what the Thorntons PDF uses) are
+    supported. Pattern, Separation, DeviceN, Indexed and the rest aren't:
+    their colours can't be read from the operands alone.
+    """
+    if name in _DEVICE_SPACES:
+        return _DEVICE_SPACES[name]
+    try:
+        spaces = page["/Resources"]["/ColorSpace"]
+        space = spaces[name].get_object()
+        if isinstance(space, list) and space and str(space[0]) == "/ICCBased":
+            components = int(space[1].get_object()["/N"])
+            return components if components in (1, 3, 4) else None
+        if str(space) in _DEVICE_SPACES:
+            return _DEVICE_SPACES[str(space)]
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return None
+    return None
+
+
+def _filled_rects(reader: PdfReader, page, budget: list[int]) -> tuple[list[_Rect], int]:
+    """Collect filled rectangles in page coordinates.
+
+    Returns the rectangles and how many were filled in a colour space the
+    parser can't read (reported as a problem rather than guessed).
+    ``budget`` is a one-item list holding the remaining operator allowance.
+    """
     contents = page.get_contents()
     if contents is None:
-        return []
+        return [], 0
     ops = ContentStream(contents, reader).operations
+    budget[0] -= len(ops)
+    if budget[0] < 0:
+        raise PdfCalendarError("The PDF is too complex to be a collection calendar")
     ctm: Matrix = _IDENTITY
-    stack: list[tuple[Matrix, tuple[float, float, float]]] = []
-    fill = (0.0, 0.0, 0.0)
+    Fill = tuple[float, float, float] | None
+    components: int | None = 1
+    fill: Fill = (0.0, 0.0, 0.0)
+    stack: list[tuple[Matrix, Fill, int | None]] = []
     pending: list[tuple[float, float, float, float]] = []
     rects: list[_Rect] = []
+    unsupported = 0
     for args, op in ops:
         if op == b"q":
-            stack.append((ctm, fill))
+            stack.append((ctm, fill, components))
         elif op == b"Q":
             if stack:
-                ctm, fill = stack.pop()
+                ctm, fill, components = stack.pop()
         elif op == b"cm":
             nums = _numbers(args)
             if len(nums) == 6:
                 ctm = _mul(tuple(nums), ctm)  # type: ignore[arg-type]
-        elif op in (b"rg", b"g", b"k", b"sc", b"scn"):
-            if (rgb := _to_rgb(_numbers(args))) is not None:
-                fill = rgb
+        elif op == b"cs":
+            # Setting a colour space resets the fill to that space's initial colour.
+            components = _space_components(page, str(args[0])) if args else None
+            fill = _INITIAL.get(components) if components else None
+        elif op in (b"rg", b"g", b"k"):
+            components = {b"rg": 3, b"g": 1, b"k": 4}[op]
+            fill = _to_rgb(_numbers(args))
+        elif op in (b"sc", b"scn"):
+            nums = _numbers(args)
+            has_name = len(nums) != len(args)  # a pattern name operand
+            fill = None if components is None or has_name or len(nums) != components else _to_rgb(nums)
         elif op == b"re":
             nums = _numbers(args)
             if len(nums) == 4:
@@ -187,11 +245,14 @@ def _filled_rects(reader: PdfReader, page) -> list[_Rect]:
                 ys = [p[1] for p in pts]
                 pending.append((min(xs), min(ys), max(xs), max(ys)))
         elif op in (b"f", b"F", b"f*", b"B", b"B*", b"b", b"b*"):
-            rects.extend(_Rect(*box, colour=fill) for box in pending)
+            if fill is None:
+                unsupported += len(pending)
+            else:
+                rects.extend(_Rect(*box, colour=fill) for box in pending)
             pending = []
         elif op in (b"n", b"S", b"s"):
             pending = []
-    return rects
+    return rects, unsupported
 
 
 def _text_items(page) -> list[_Text]:
@@ -308,20 +369,41 @@ def _marks_for(text: _Text, coloured: list[_Rect], size: tuple[float, float]) ->
 
 
 def parse_calendar_pdf(data: bytes) -> CalendarParseResult:
-    """Parse a Thorntons collection calendar PDF into collection days."""
+    """Parse a Thorntons collection calendar PDF into collection days.
+
+    Raises PdfCalendarError for anything that isn't a readable calendar.
+    Signs of an incomplete read (a month missing day numbers, colours the
+    parser can't interpret) are returned in ``problems`` so the caller can
+    refuse to replace a good calendar with a partial one.
+    """
+    if len(data) > PDF_MAX_BYTES:
+        raise PdfCalendarError("The file is too large to be a collection calendar")
+    try:
+        return _parse(data)
+    except PdfCalendarError:
+        raise
+    except Exception as err:  # pypdf raises many error types on hostile input
+        raise PdfCalendarError(f"Couldn't read the PDF ({type(err).__name__})") from err
+
+
+def _parse(data: bytes) -> CalendarParseResult:
     try:
         reader = PdfReader(io.BytesIO(data))
         pages = list(reader.pages)
-    except Exception as err:  # pypdf raises a variety of errors on bad input
-        raise PdfCalendarError(f"Not a readable PDF: {err}") from err
+    except Exception as err:
+        raise PdfCalendarError(f"Not a readable PDF ({type(err).__name__})") from err
     if not pages:
         raise PdfCalendarError("The PDF has no pages")
+    if len(pages) > PDF_MAX_PAGES:
+        raise PdfCalendarError("The PDF has too many pages to be a collection calendar")
 
     warnings: list[str] = []
+    problems: list[str] = []
     found: set[CollectionDay] = set()
     all_months: list[tuple[int, int]] = []
     legend: dict[str, WasteType] = {}
     unknown_colours: set[tuple[float, float, float]] = set()
+    budget = [PDF_MAX_OPERATIONS]
 
     page_data = []
     for page in pages:
@@ -333,17 +415,20 @@ def parse_calendar_pdf(data: bytes) -> CalendarParseResult:
         legend = dict(DEFAULT_LEGEND)
 
     for page, texts in page_data:
-        rects = _filled_rects(reader, page)
-        day_texts, months = _assign_days(texts, warnings)
+        rects, unsupported = _filled_rects(reader, page, budget)
+        if unsupported:
+            problems.append(f"{unsupported} shapes use a colour format the parser can't read")
+        day_texts, months = _assign_days(texts, problems)
         all_months.extend(months)
+        if not day_texts:
+            continue
         coloured = [r for r in rects if not r.is_background]
         size = _cell_size(day_texts, rects)
         if size is None:
-            warnings.append("No calendar cells found behind the day numbers")
+            problems.append("No calendar cells found behind the day numbers")
             continue
         for day, text in day_texts:
-            marks = _marks_for(text, coloured, size)
-            for mark in marks:
+            for mark in _marks_for(text, coloured, size):
                 waste_type, dist = _classify(mark.colour, legend)
                 if dist > MAX_COLOUR_DISTANCE:
                     unknown_colours.add(tuple(round(c, 2) for c in mark.colour))  # type: ignore[arg-type]
@@ -352,16 +437,19 @@ def parse_calendar_pdf(data: bytes) -> CalendarParseResult:
 
     if not all_months:
         raise PdfCalendarError("No month headings (e.g. 'January 2027') found in the PDF")
+    if len(set(all_months)) != len(all_months):
+        problems.append("Some months appear more than once")
     if not found:
         raise PdfCalendarError("No coloured collection days found in the PDF")
     for colour in sorted(unknown_colours):
-        warnings.append(f"Colour {colour} isn't in the legend; those days are marked 'Other'")
+        problems.append(f"Colour {colour} isn't in the legend; those days are marked 'Other'")
 
     return CalendarParseResult(
         days=sorted(found, key=lambda d: (d.day, list(WasteType).index(d.waste_type))),
         months=all_months,
         legend=legend,
         warnings=warnings,
+        problems=problems,
     )
 
 

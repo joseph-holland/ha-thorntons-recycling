@@ -24,7 +24,10 @@ Unofficial: not affiliated with or endorsed by Thorntons Recycling.
 * **Long-term statistics backfill.** Your whole lift history is imported
   into Home Assistant's statistics on first set-up, so the energy-style
   monthly and yearly bar charts show collections from before you
-  installed the integration. Re-imports are idempotent.
+  installed the integration. Re-imports are idempotent, and corrected or
+  removed lifts are reconciled. Removing the account removes its
+  statistics too; they're rebuilt from Thorntons' history if you add it
+  back (top-ups only go back about a year).
 * **Calendar PDF import** to load the official annual calendar, including
   Christmas and bank-holiday changes.
 * An example dashboard, example automations and blueprints for reminders,
@@ -50,7 +53,9 @@ then enter the account number and PIN you use in the Thorntons app. You
 can add more than one account.
 
 Options (⚙ on the integration): refresh interval (1–24 hours, default 6),
-the low-balance threshold, and whether to import long-term statistics.
+the low-balance threshold, the **day-switch time** (default 10:00: until
+then, today's collection still shows as "next", like trash-card and
+Waste Collection Schedule do), and whether to import long-term statistics.
 
 ### Load your collection calendar
 
@@ -63,12 +68,21 @@ full year from the calendar PDF:
    (the folder must be in `media_dirs` or `allowlist_external_dirs`; avoid
    `/config/www`, which is served publicly).
 3. Developer tools → Actions → **Thorntons Recycling: Import calendar PDF**
-   with `path: /media/thorntons-calendar.pdf`.
+   with `path: /media/thorntons-calendar.pdf`. If you have more than one
+   Thorntons account, also choose the account (`config_entry_id`): each
+   calendar belongs to one collection route.
 
 The response lists how many collections were found and any warnings.
-Repeat when the new calendar comes out each November. The parser reads
-the PDF's coloured day cells and its colour legend; it doesn't use OCR or
-any online service.
+If the PDF looks incomplete (a month missing days, colours the parser
+can't read), the import is refused and your existing calendar is kept;
+set `allow_partial: true` to import it anyway. Repeat when the new
+calendar comes out each November. The parser reads the PDF's coloured day
+cells and its colour legend; it doesn't use OCR or any online service.
+
+Within the months the PDF covers, it's authoritative. Outside them (or
+before you import one), the next collection reported by the Thorntons app
+is used. If Thorntons is unreachable, the imported calendar and cached
+history keep working; only the balance goes unavailable.
 
 ## Dashboard
 
@@ -96,7 +110,17 @@ configuration editor.
 * `examples/automations.yaml`: the same as plain YAML.
 
 The integration fires a `thorntons_new_collection` event for each new
-lift it sees, with `waste_type`, `bin`, `weight_kg` and `lifted_at`.
+lift it sees, with `config_entry_id`, `waste_type`, `bin`, `weight_kg` and
+`lifted_at`.
+
+Calendar events are titled plainly ("General waste", "Recycling",
+"Compost") so cards such as [trash-card](https://github.com/idaho/hassio-trash-card)
+can match them. The per-bin "next collection" sensors are date sensors
+with `days_until` (and `daysTo`) attributes.
+
+New bin types (say, glass) that appear in the history or an imported
+calendar are picked up automatically: the integration reloads to add
+their entities.
 
 ## Actions
 
@@ -114,9 +138,12 @@ The integration uses the Thorntons mobile app's API. Details are in
 * **Charges** per lift, pricing plans and weight allowances aren't
   available from that API. The integration works out charges from balance
   changes it sees (balance before + top-ups − balance after), starting
-  from when you install it. "Charges this month" and "last month" stay
-  unavailable until a whole month has been tracked. Charges aren't split
-  by bin.
+  from when you install it, and re-checks the last 35 days on every
+  refresh so a top-up that shows up late doesn't leave a phantom charge.
+  A charge is dated when the integration saw it, which can be a refresh
+  after it happened. "Charges this month", "last month" and "this year"
+  stay unavailable until a whole period has been tracked. Charges aren't
+  split by bin.
 * **Top-ups** history covers roughly the last 12 months.
 * The **calendar** comes from the PDF; the app API's calendar endpoint
   returns errors.
@@ -130,8 +157,9 @@ The integration uses the Thorntons mobile app's API. Details are in
 * Your name, address, email and phone number are dropped as soon as the
   API response is read: they never reach entities, storage, logs or
   diagnostics.
-* Entity, device and statistic ids use a one-way hash of the account
-  number. Diagnostics are redacted.
+* Entity, device and statistic ids use a hash of the account number, so
+  the number doesn't appear in them. Account numbers are short, so treat
+  this as pseudonymous rather than anonymous. Diagnostics are redacted.
 * The integration is read-only. **Top up account** just opens Thorntons'
   own payment page; the integration never handles card details or
   payments.

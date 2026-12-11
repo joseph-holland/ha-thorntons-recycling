@@ -17,6 +17,7 @@ from homeassistant.helpers.selector import (
     TextSelector,
     TextSelectorConfig,
     TextSelectorType,
+    TimeSelector,
 )
 
 try:  # Home Assistant 2026.10+ validates with probatio (a voluptuous drop-in)
@@ -27,10 +28,12 @@ except ImportError:  # pragma: no cover - older Home Assistant
 from .api import ThorntonsApiError, ThorntonsAuthError, ThorntonsClient, ThorntonsConnectionError
 from .const import (
     CONF_ACCOUNT_NUMBER,
+    CONF_DAY_SWITCH,
     CONF_IMPORT_STATISTICS,
     CONF_LOW_BALANCE,
     CONF_PIN,
     CONF_SCAN_INTERVAL,
+    DEFAULT_DAY_SWITCH,
     DEFAULT_LOW_BALANCE,
     DEFAULT_SCAN_HOURS,
     DOMAIN,
@@ -150,6 +153,9 @@ class ThorntonsOptionsFlow(OptionsFlow):
                             min=0, max=500, step=1, mode=NumberSelectorMode.BOX, unit_of_measurement="€"
                         )
                     ),
+                    vol.Required(
+                        CONF_DAY_SWITCH, default=options.get(CONF_DAY_SWITCH, DEFAULT_DAY_SWITCH)
+                    ): TimeSelector(),
                     vol.Required(
                         CONF_IMPORT_STATISTICS, default=options.get(CONF_IMPORT_STATISTICS, True)
                     ): BooleanSelector(),

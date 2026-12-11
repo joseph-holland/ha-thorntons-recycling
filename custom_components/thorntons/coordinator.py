@@ -13,7 +13,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import statistics as stats
-from .analytics import infer_charge
+from .analytics import reconcile_charges
 from .api import (
     ThorntonsApiError,
     ThorntonsAuthError,
@@ -24,18 +24,22 @@ from .api import (
 from .const import (
     BACKOFF_BASE,
     BACKOFF_MAX,
+    CHARGE_FINALISE_AFTER,
     CONF_IMPORT_STATISTICS,
     CONF_SCAN_INTERVAL,
     DEFAULT_SCAN_HOURS,
     DOMAIN,
     EVENT_NEW_COLLECTION,
-    MAX_BALANCE_POINTS,
+    HISTORY_SHRINK_LIMIT,
 )
 from .models import (
     AccountSummary,
     BalancePoint,
+    Collection,
     CollectionDay,
+    InferredCharge,
     SyncState,
+    Transaction,
     WasteType,
     account_key,
     mask_account,
@@ -53,6 +57,8 @@ class ThorntonsData:
 
     account: AccountSummary
     state: SyncState
+    charges: list[InferredCharge]
+    """Finalised plus recently reconciled charges, oldest first."""
 
     @property
     def schedule(self) -> list[CollectionDay]:
@@ -66,6 +72,34 @@ class ThorntonsData:
         types.update(d.waste_type for d in self.state.schedule)
         types.discard(WasteType.OTHER)
         return types
+
+
+def merge_collections(cached: dict[str, Collection], fetched: list[Collection]) -> dict[str, Collection]:
+    """Merge a fetched lift history into the cache.
+
+    The provider returns the account's whole history every time, so a
+    normal fetch replaces the cache outright: weight corrections and
+    removed lifts are picked up. A fetch that's much smaller than the cache
+    looks like a provider glitch, so then only the timestamp/bin groups it
+    contains are replaced (a group is swapped as a whole, so two same-second
+    lifts can't end up half old and half new) and nothing else is dropped.
+    """
+    if not fetched:
+        return cached
+    if len(fetched) >= HISTORY_SHRINK_LIMIT * len(cached):
+        return {c.key: c for c in fetched}
+    _LOGGER.warning("Thorntons returned %d lifts but %d are cached; keeping the cached ones", len(fetched), len(cached))
+    groups = {c.group for c in fetched}
+    merged = {k: c for k, c in cached.items() if c.group not in groups}
+    merged.update({c.key: c for c in fetched})
+    return merged
+
+
+def merge_transactions(cached: dict[str, Transaction], fetched: list[Transaction]) -> dict[str, Transaction]:
+    """Union the payment history with the cache (the API only returns about 12 months)."""
+    merged = dict(cached)
+    merged.update({t.key: t for t in fetched})
+    return merged
 
 
 class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
@@ -94,10 +128,30 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
         self.sync = await self.store.async_load()
         self._loaded = True
 
+    @property
+    def has_cache(self) -> bool:
+        return self.sync.account is not None
+
+    def async_use_cache(self) -> None:
+        """Serve cached data after a failed first refresh, and keep retrying.
+
+        The calendar and history are local, so reminders keep working while
+        Thorntons is down. Live values (balance) report unavailable.
+        """
+        assert self.sync.account is not None
+        self.data = self._snapshot(self.sync.account)
+        self.last_update_success = False
+        # Polling starts when the first entity subscribes.
+        self._backoff()
+
     def _backoff(self) -> None:
         self._failures += 1
-        delay = min(BACKOFF_BASE * (2 ** (self._failures - 1)), BACKOFF_MAX)
-        self.update_interval = min(delay, self.base_interval)
+        exponent = min(self._failures - 1, 10)
+        self.update_interval = min(BACKOFF_BASE * (2**exponent), BACKOFF_MAX, self.base_interval)
+
+    def _snapshot(self, account: AccountSummary) -> ThorntonsData:
+        recent = reconcile_charges(self.sync.balances, self.sync.transactions.values())
+        return ThorntonsData(account=account, state=self.sync, charges=[*self.sync.charges, *recent])
 
     async def _async_update_data(self) -> ThorntonsData:
         if not self._loaded:
@@ -112,20 +166,17 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
 
         now = dt_util.utcnow()
         first_sync = not self.sync.collections
-        new_lifts = [c for c in collections if c.key not in self.sync.collections]
-        for c in collections:
-            self.sync.collections[c.key] = c
-        for t in transactions:
-            self.sync.transactions[t.key] = t
+        previous_keys = set(self.sync.collections)
+        self.sync.collections = merge_collections(self.sync.collections, collections)
+        self.sync.transactions = merge_transactions(self.sync.transactions, transactions)
+        new_lifts = [c for k, c in self.sync.collections.items() if k not in previous_keys]
 
         if account.balance is not None:
-            point = BalancePoint(now, account.balance)
-            previous = self.sync.balances[-1] if self.sync.balances else None
-            if charge := infer_charge(previous, point, self.sync.transactions.values()):
-                self.sync.charges.append(charge)
-            self.sync.balances.append(point)
-            del self.sync.balances[:-MAX_BALANCE_POINTS]
+            self.sync.balances.append(BalancePoint(now, account.balance))
+            self.sync.tracking_since = self.sync.tracking_since or now
+            self._finalise_charges(now)
 
+        self.sync.account = account
         self._merge_api_next_collection(account, dt_util.now().date())
         self.sync.last_success = now
         await self.store.async_save(self.sync)
@@ -145,24 +196,40 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
 
         self._failures = 0
         self.update_interval = self.base_interval
-        data = ThorntonsData(account=account, state=self.sync)
-        self._import_statistics(data)
+        data = self._snapshot(account)
+        await self._async_import_statistics(data)
         return data
 
-    def _merge_api_next_collection(self, account: AccountSummary, today: date) -> None:
-        """Keep the API's "next collection" in the schedule.
+    def _finalise_charges(self, now: datetime) -> None:
+        """Move balance intervals older than the reconciliation window into the ledger.
 
-        The PDF calendar is authoritative when imported. The API only knows
-        the very next collection, so it's added only if the PDF doesn't
-        already cover that day and type, and stale API entries are dropped.
+        Recent intervals stay open so late-arriving payments can still
+        correct them; old ones are fixed because the payment history only
+        reaches back about a year.
         """
-        schedule = [d for d in self.sync.schedule if d.source != "api" or d.day >= today]
+        cutoff = now - CHARGE_FINALISE_AFTER
+        old = [b for b in self.sync.balances if b.at <= cutoff]
+        if len(old) < 2:
+            return
+        self.sync.charges.extend(reconcile_charges(old, self.sync.transactions.values()))
+        # Keep the last finalised reading as the anchor for the next interval.
+        self.sync.balances = [old[-1], *(b for b in self.sync.balances if b.at > cutoff)]
+
+    def _merge_api_next_collection(self, account: AccountSummary, today: date) -> None:
+        """Add the API's next collection, unless an imported PDF covers that day.
+
+        Inside the PDF's date range the PDF is authoritative. Only the API's
+        current next collection is kept; earlier API dates are replaced.
+        """
+        schedule = [d for d in self.sync.schedule if d.source != "api"]
         nxt, kind = account.next_collection_date, account.next_collection_type
-        if nxt and kind and not any(d.day == nxt and d.waste_type == kind for d in schedule):
+        coverage = self.sync.schedule_coverage
+        covered = coverage is not None and coverage[0] <= (nxt or today) <= coverage[1]
+        if nxt and kind and nxt >= today and not covered:
             schedule.append(CollectionDay(nxt, kind, "api"))
         self.sync.schedule = sorted(schedule, key=lambda d: d.day)
 
-    def _import_statistics(self, data: ThorntonsData) -> None:
+    async def _async_import_statistics(self, data: ThorntonsData) -> None:
         if not self.config_entry.options.get(CONF_IMPORT_STATISTICS, True):
             return
         if "recorder" not in self.hass.config.components:
@@ -172,33 +239,43 @@ class ThorntonsCoordinator(DataUpdateCoordinator[ThorntonsData]):
             self.config_entry.title,
             self.sync.collections.values(),
             self.sync.transactions.values(),
-            self.sync.charges,
+            data.charges,
             data.account.currency,
+            self.sync.imported_hours,
         )
         fingerprint = stats.fingerprint(series)
         if fingerprint == self._stats_fingerprint:
             return
         stats.async_import(self.hass, series)
         self._stats_fingerprint = fingerprint
+        self.sync.imported_hours = stats.imported_hours(series)
+        await self.store.async_save(self.sync)
 
-    async def async_set_schedule(self, days: list[CollectionDay], source: str) -> None:
-        """Replace the imported schedule (keeps API-sourced entries the PDF doesn't cover)."""
-        covered = {(d.day, d.waste_type) for d in days}
-        keep = [d for d in self.sync.schedule if d.source == "api" and (d.day, d.waste_type) not in covered]
-        self.sync.schedule = sorted([*days, *keep], key=lambda d: d.day)
+    async def async_set_schedule(self, days: list[CollectionDay], coverage: tuple[date, date], source: str) -> None:
+        """Replace the schedule with a parsed PDF, authoritative over ``coverage``."""
+        self.sync.schedule = sorted(days, key=lambda d: d.day)
+        self.sync.schedule_coverage = coverage
         self.sync.schedule_source = source
         self.sync.schedule_imported_at = dt_util.utcnow()
-        await self.store.async_save(self.sync)
-        if self.data is not None:
-            self.async_set_updated_data(ThorntonsData(account=self.data.account, state=self.sync))
+        if self.sync.account:
+            self._merge_api_next_collection(self.sync.account, dt_util.now().date())
+        await self._async_save_and_publish()
 
     async def async_clear_schedule(self) -> None:
-        self.sync.schedule = [d for d in self.sync.schedule if d.source == "api"]
+        self.sync.schedule = []
+        self.sync.schedule_coverage = None
         self.sync.schedule_source = None
         self.sync.schedule_imported_at = None
+        if self.sync.account:
+            self._merge_api_next_collection(self.sync.account, dt_util.now().date())
+        await self._async_save_and_publish()
+
+    async def _async_save_and_publish(self) -> None:
         await self.store.async_save(self.sync)
         if self.data is not None:
-            self.async_set_updated_data(ThorntonsData(account=self.data.account, state=self.sync))
+            # Push local changes to entities without claiming a successful poll.
+            self.data = self._snapshot(self.data.account)
+            self.async_update_listeners()
 
     @property
     def last_success(self) -> datetime | None:

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, tzinfo
+import itertools
 
 from .models import (
     BalancePoint,
@@ -34,9 +35,15 @@ class Periods:
     last_month_start: datetime
     year_start: datetime
     last_year_start: datetime
+    include_today: bool = True
+    """False once the day-switch time has passed (today's collection is done)."""
+
+    @property
+    def today(self) -> date:
+        return self.now.date()
 
     @classmethod
-    def at(cls, now: datetime, tz: tzinfo) -> Periods:
+    def at(cls, now: datetime, tz: tzinfo, include_today: bool = True) -> Periods:
         local = now.astimezone(tz)
         midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
         month_start = midnight.replace(day=1)
@@ -49,6 +56,7 @@ class Periods:
             last_month_start=_local_midnight(last_month_start.date(), tz),
             year_start=_local_midnight(year_start.date(), tz),
             last_year_start=_local_midnight(year_start.date().replace(year=year_start.year - 1), tz),
+            include_today=include_today,
         )
 
 
@@ -154,11 +162,17 @@ def covers(collections: Iterable[Collection], start: datetime) -> bool:
 # --- Schedule -----------------------------------------------------------
 
 
-def next_collections(schedule: Iterable[CollectionDay], today: date) -> dict[WasteType | None, date]:
-    """Next scheduled date per waste type, plus the overall next date under ``None``."""
+def next_collections(
+    schedule: Iterable[CollectionDay], today: date, include_today: bool = True
+) -> dict[WasteType | None, date]:
+    """Next scheduled date per waste type, plus the overall next date under ``None``.
+
+    ``include_today`` is False once the day-switch time has passed, so a
+    collection that's already happened stops being "next".
+    """
     result: dict[WasteType | None, date] = {}
     for item in sorted(schedule, key=lambda s: s.day):
-        if item.day < today:
+        if item.day < today or (item.day == today and not include_today):
             continue
         result.setdefault(item.waste_type, item.day)
         result.setdefault(None, item.day)
@@ -190,24 +204,42 @@ def sum_amounts(items: Iterable[Transaction | InferredCharge], start: datetime, 
     return round(total, 2)
 
 
-def infer_charge(
-    previous: BalancePoint | None,
-    current: BalancePoint,
+def reconcile_charges(
+    balances: list[BalancePoint],
     transactions: Iterable[Transaction],
-) -> InferredCharge | None:
-    """Work out how much was charged between two balance readings.
+    credit_window: timedelta = timedelta(days=7),
+) -> list[InferredCharge]:
+    """Work out charges from consecutive balance readings.
 
     The mobile API has no charge history, only the current balance and
-    payments. A fall in balance that payments don't explain is a charge.
+    payments. For each pair of readings, ``previous + payments in between -
+    current`` is the amount charged. It's recomputed from scratch every
+    refresh, so a payment that shows up in the history late moves to the
+    right interval instead of leaving a phantom charge behind.
+
+    The balance and the payment history are separate requests, so a
+    payment can land between them: the balance rises with no payment to
+    explain it (a credit) right after an interval that looked like a
+    charge. A credit cancels charges from the previous ``credit_window``,
+    newest first. Credits nothing explains (e.g. an unlisted refund) are
+    ignored rather than netted against future charges.
     """
-    if previous is None or current.at <= previous.at:
-        return None
-    paid_in = sum(
-        t.amount
-        for t in transactions
-        if t.kind in (TransactionKind.TOP_UP, TransactionKind.REFUND) and previous.at < t.at <= current.at
-    )
-    charged = round(previous.balance + paid_in - current.balance, 2)
-    if charged > CHARGE_TOLERANCE:
-        return InferredCharge(at=current.at, amount=charged)
-    return None
+    ordered = sorted(balances, key=lambda b: b.at)
+    paid = [t for t in transactions if t.kind in (TransactionKind.TOP_UP, TransactionKind.REFUND)]
+    charges: list[InferredCharge] = []
+    for previous, current in itertools.pairwise(ordered):
+        if current.at <= previous.at:
+            continue
+        paid_in = sum(t.amount for t in paid if previous.at < t.at <= current.at)
+        residual = round(previous.balance + paid_in - current.balance, 2)
+        if residual > CHARGE_TOLERANCE:
+            charges.append(InferredCharge(at=current.at, amount=residual, since=previous.at))
+        elif residual < -CHARGE_TOLERANCE:
+            credit = -residual
+            for charge in reversed(charges):
+                if credit <= CHARGE_TOLERANCE or current.at - charge.at > credit_window:
+                    break
+                taken = min(charge.amount, credit)
+                charge.amount = round(charge.amount - taken, 2)
+                credit -= taken
+    return [c for c in charges if c.amount > CHARGE_TOLERANCE]

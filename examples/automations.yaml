@@ -18,8 +18,11 @@
         title: "🗑️ Bins tomorrow"
         message: >-
           {% set labels = {'general': '⚫ general waste', 'recycling': '🟢 recycling', 'organic': '🟤 compost'} %}
-          Put out the {{ state_attr('binary_sensor.thorntons_recycling_collection_tomorrow', 'waste_types')
-             | map('extract', labels) | join(' and ') }}.
+          {% set ns = namespace(names=[]) %}
+          {% for t in state_attr('binary_sensor.thorntons_recycling_collection_tomorrow', 'waste_types') or [] %}
+            {% set ns.names = ns.names + [labels[t] if t in labels else t] %}
+          {% endfor %}
+          Put out the {{ ns.names | join(' and ') }}.
 
 - id: thorntons_bins_morning_of
   alias: Thorntons - bins today (morning)

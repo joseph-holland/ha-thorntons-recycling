@@ -59,6 +59,8 @@ async def test_setup_creates_entities(hass: HomeAssistant, mock_entry, mock_clie
     assert _state(hass, "next_collection_type").state == "recycling"
     assert _state(hass, "days_until_next_collection").state == "4"
     assert _state(hass, "recycling_next_collection").state == "2026-12-15"
+    assert _state(hass, "recycling_next_collection").attributes["days_until"] == 4
+    assert _state(hass, "recycling_next_collection").attributes["daysTo"] == 4
     assert _state(hass, "general_next_collection").state == "unknown"
     assert _state(hass, "calendar_source").state == "api_next_only"
 
@@ -77,9 +79,10 @@ async def test_setup_creates_entities(hass: HomeAssistant, mock_entry, mock_clie
     assert _state(hass, "last_top_up").state == "50.0"
     assert _state(hass, "top_ups_this_year").state == "50.0"
     assert _state(hass, "top_up_page").state.startswith("https://thorntonsrecycling.wis.ie/")
-    # Charge tracking only starts now, so a full month isn't known yet.
+    # Charge tracking only starts now, so no full month or year is known yet.
     assert _state(hass, "charges_this_month").state == "unavailable"
-    assert _state(hass, "charges_this_year").state == "0.0"
+    assert _state(hass, "charges_this_year").state == "unavailable"
+    assert _state(hass, "charges_tracked").state == "0"
 
     assert _state(hass, "low_balance", "binary_sensor").state == "off"
     assert _state(hass, "api_connected", "binary_sensor").state == "on"
@@ -195,11 +198,13 @@ async def test_import_calendar_pdf_service(hass: HomeAssistant, mock_entry, mock
     assert _state(hass, "any_collection_today", "binary_sensor").state == "on"
     assert _state(hass, "organic_collection_today", "binary_sensor").state == "on"
     assert _state(hass, "general_next_collection").state == "2026-12-15"
-    assert _state(hass, "organic_next_collection").state == "2026-12-11"
-    assert _state(hass, "next_collection").state == "2026-12-11"
-    assert _state(hass, "next_collection").attributes["waste_types"] == ["organic"]
-    # The API said recycling on the 15th; the PDF doesn't, so the API entry is kept alongside.
-    assert _state(hass, "recycling_next_collection").state == "2026-12-15"
+    # It's 20:00, past the 10:00 day switch, so today's compost is done.
+    assert _state(hass, "organic_next_collection").state == "2026-12-19"
+    assert _state(hass, "next_collection").state == "2026-12-15"
+    assert _state(hass, "next_collection").attributes["waste_types"] == ["general"]
+    # The API said recycling on the 15th, but the PDF covers December and
+    # says general waste: the PDF wins (Codex #2).
+    assert _state(hass, "recycling_next_collection").state == "2026-12-22"
 
     events = await hass.services.async_call(
         "calendar",
@@ -210,7 +215,7 @@ async def test_import_calendar_pdf_service(hass: HomeAssistant, mock_entry, mock
         return_response=True,
     )
     summaries = [e["summary"] for e in next(iter(events.values()))["events"]]
-    assert summaries == ["⚫ General waste collection", "🟢 Recycling collection"]
+    assert summaries == ["General waste", "Recycling"]
 
     await hass.services.async_call(DOMAIN, "clear_calendar", {}, blocking=True)
     assert _state(hass, "calendar_source").state == "api_next_only"
@@ -266,3 +271,154 @@ async def test_statistics_imported_once(hass: HomeAssistant, mock_entry, mock_cl
         count = add.call_count
         await mock_entry.runtime_data.async_refresh()
         assert add.call_count == count  # nothing changed, nothing re-imported
+
+
+async def test_today_counts_as_next_before_day_switch(
+    hass: HomeAssistant, mock_entry, mock_client, freezer: FrozenDateTimeFactory
+) -> None:
+    from dataclasses import replace
+    from datetime import date
+
+    freezer.move_to("2026-12-15 08:00:00+00:00")
+    account = mock_client.async_get_account.return_value
+    mock_client.async_get_account.return_value = replace(account, next_collection_date=date(2026, 12, 15))
+    await _setup(hass, mock_entry)
+    assert _state(hass, "next_collection").state == "2026-12-15"
+    assert _state(hass, "days_until_next_collection").state == "0"
+
+
+async def test_starts_from_cache_when_provider_down(hass: HomeAssistant, mock_entry, mock_client, tmp_path) -> None:
+    """Codex #6: a restart during an outage keeps the calendar and history."""
+    await _setup(hass, mock_entry)
+    pdf = tmp_path / "calendar.pdf"
+    from datetime import date
+
+    pdf.write_bytes(build_calendar_pdf([(2026, 12)], {date(2026, 12, 15): ["black"]}))
+    hass.config.allowlist_external_dirs = {str(tmp_path)}
+    await hass.services.async_call(DOMAIN, "import_calendar_pdf", {"path": str(pdf)}, blocking=True)
+    assert await hass.config_entries.async_unload(mock_entry.entry_id)
+
+    mock_client.async_get_account.side_effect = ThorntonsConnectionError
+    assert await hass.config_entries.async_setup(mock_entry.entry_id)
+    await hass.async_block_till_done()
+    assert mock_entry.state is ConfigEntryState.LOADED
+    assert _state(hass, "general_next_collection").state == "2026-12-15"
+    assert _state(hass, "total_collection_count").state == "9"
+    assert _state(hass, "balance").state == "unavailable"
+    assert _state(hass, "api_connected", "binary_sensor").state == "off"
+
+    mock_client.async_get_account.side_effect = None
+    await mock_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _state(hass, "balance").state == "42.5"
+
+
+async def test_entities_stay_available_during_outage(hass: HomeAssistant, mock_entry, mock_client) -> None:
+    await _setup(hass, mock_entry)
+    mock_client.async_get_account.side_effect = ThorntonsConnectionError
+    await mock_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _state(hass, "recycling_next_collection").state == "2026-12-15"
+    assert _state(hass, "general_weight_this_month").state == "50.0"
+    assert _state(hass, "balance").state == "unavailable"
+    assert _state(hass, "low_balance", "binary_sensor").state == "unavailable"
+
+
+async def test_backoff_never_overflows(hass: HomeAssistant, mock_entry, mock_client) -> None:
+    """Codex #16."""
+    await _setup(hass, mock_entry)
+    coordinator = mock_entry.runtime_data
+    coordinator._failures = 100
+    coordinator._backoff()
+    assert coordinator.update_interval == timedelta(hours=6)
+
+
+async def test_import_needs_account_when_several(hass: HomeAssistant, mock_entry, mock_client, tmp_path) -> None:
+    """Codex #3: one route's PDF mustn't overwrite every account's calendar."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    await _setup(hass, mock_entry)
+    other = MockConfigEntry(domain=DOMAIN, title="Other", data={"account_number": "654321", "pin": "1"}, unique_id="x")
+    other.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(other.entry_id)
+    await hass.async_block_till_done()
+    pdf = tmp_path / "calendar.pdf"
+    from datetime import date
+
+    pdf.write_bytes(build_calendar_pdf([(2026, 12)], {date(2026, 12, 15): ["black"]}))
+    hass.config.allowlist_external_dirs = {str(tmp_path)}
+    with pytest.raises(ServiceValidationError):
+        await hass.services.async_call(DOMAIN, "import_calendar_pdf", {"path": str(pdf)}, blocking=True)
+    await hass.services.async_call(
+        DOMAIN, "import_calendar_pdf", {"path": str(pdf), "config_entry_id": mock_entry.entry_id}, blocking=True
+    )
+    assert mock_entry.runtime_data.sync.schedule_source == "pdf:calendar.pdf"
+    assert other.runtime_data.sync.schedule_source is None
+
+
+async def test_incomplete_pdf_keeps_existing_calendar(hass: HomeAssistant, mock_entry, mock_client, tmp_path) -> None:
+    from datetime import date
+
+    from homeassistant.exceptions import HomeAssistantError
+
+    from .test_pdf_calendar import _patch
+
+    await _setup(hass, mock_entry)
+    hass.config.allowlist_external_dirs = {str(tmp_path)}
+    good = tmp_path / "good.pdf"
+    good.write_bytes(build_calendar_pdf([(2026, 12)], {date(2026, 12, 1): ["black"], date(2026, 12, 15): ["black"]}))
+    await hass.services.async_call(DOMAIN, "import_calendar_pdf", {"path": str(good)}, blocking=True)
+    bad = tmp_path / "bad.pdf"
+    bad.write_bytes(_patch(good.read_bytes(), b"(2) Tj", b"(x) Tj"))
+    with pytest.raises(HomeAssistantError):
+        await hass.services.async_call(DOMAIN, "import_calendar_pdf", {"path": str(bad)}, blocking=True)
+    assert mock_entry.runtime_data.sync.schedule_source == "pdf:good.pdf"
+    await hass.services.async_call(
+        DOMAIN, "import_calendar_pdf", {"path": str(bad), "allow_partial": True}, blocking=True
+    )
+    assert mock_entry.runtime_data.sync.schedule_source == "pdf:bad.pdf"
+
+
+async def test_weight_correction_and_removal_replace_cache(hass: HomeAssistant, mock_entry, mock_client) -> None:
+    """Codex #8: the full history replaces the cache, so corrections and removals stick."""
+    from dataclasses import replace
+
+    await _setup(hass, mock_entry)
+    lifts = list(mock_client.async_get_collections.return_value)
+    # Drop one of the two same-second recycling lifts and correct a waste weight.
+    corrected = [lifts[0], *[replace(c, weight_kg=45.0) if c.weight_kg == 50.0 else c for c in lifts[2:]]]
+    mock_client.async_get_collections.return_value = corrected
+    await mock_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _state(hass, "recycling_collection_count").state == "1"
+    assert _state(hass, "general_weight_this_month").state == "45.0"
+
+
+async def test_suspiciously_short_history_keeps_cache(hass: HomeAssistant, mock_entry, mock_client) -> None:
+    await _setup(hass, mock_entry)
+    mock_client.async_get_collections.return_value = mock_client.async_get_collections.return_value[:2]
+    await mock_entry.runtime_data.async_refresh()
+    await hass.async_block_till_done()
+    assert _state(hass, "total_collection_count").state == "9"
+
+
+async def test_new_waste_stream_reloads_entry(hass: HomeAssistant, mock_entry, mock_client) -> None:
+    """Codex #20."""
+    from datetime import UTC, datetime
+
+    await _setup(hass, mock_entry)
+    glass = Collection(datetime(2026, 12, 9, 10, tzinfo=UTC), 4.0, "Glass")
+    mock_client.async_get_collections.return_value = [glass, *mock_client.async_get_collections.return_value]
+    with patch.object(hass.config_entries, "async_schedule_reload") as reload:
+        await mock_entry.runtime_data.async_refresh()
+        await hass.async_block_till_done()
+    reload.assert_called_once_with(mock_entry.entry_id)
+
+
+async def test_remove_clears_statistics(hass: HomeAssistant, mock_entry, mock_client) -> None:
+    await _setup(hass, mock_entry)
+    hass.config.components.add("recorder")
+    with patch("custom_components.thorntons.stats.async_clear") as clear:
+        await hass.config_entries.async_remove(mock_entry.entry_id)
+        await hass.async_block_till_done()
+    clear.assert_called_once()

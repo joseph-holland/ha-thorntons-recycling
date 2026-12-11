@@ -1,43 +1,107 @@
 {
   "entity": {
     "sensor": {
-      "balance": { "default": "mdi:wallet" },
-      "next_collection": { "default": "mdi:delete-clock" },
-      "next_collection_type": { "default": "mdi:delete" },
-      "days_until_next_collection": { "default": "mdi:calendar-clock" },
-      "next_bin_collection": { "default": "mdi:delete-clock" },
-      "days_until_bin": { "default": "mdi:calendar-clock" },
-      "diversion_this_year": { "default": "mdi:recycle" },
-      "diversion_365d": { "default": "mdi:recycle" },
-      "last_top_up": { "default": "mdi:cash-plus" },
-      "last_top_up_date": { "default": "mdi:cash-clock" },
-      "top_ups_this_month": { "default": "mdi:cash-plus" },
-      "top_ups_this_year": { "default": "mdi:cash-plus" },
-      "last_charge": { "default": "mdi:cash-minus" },
-      "charges_this_month": { "default": "mdi:cash-minus" },
-      "charges_last_month": { "default": "mdi:cash-minus" },
-      "charges_this_year": { "default": "mdi:cash-minus" },
-      "charges_tracked": { "default": "mdi:cash-minus" },
-      "top_up_page": { "default": "mdi:web" },
-      "bins": { "default": "mdi:delete-variant" },
-      "calendar_source": { "default": "mdi:calendar-import" },
-      "collection_count": { "default": "mdi:counter" }
+      "balance": {
+        "default": "mdi:wallet"
+      },
+      "next_collection": {
+        "default": "mdi:delete-clock"
+      },
+      "next_collection_type": {
+        "default": "mdi:delete"
+      },
+      "days_until_next_collection": {
+        "default": "mdi:calendar-clock"
+      },
+      "next_bin_collection": {
+        "default": "mdi:delete-clock"
+      },
+      "days_until_bin": {
+        "default": "mdi:calendar-clock"
+      },
+      "diversion_this_year": {
+        "default": "mdi:recycle"
+      },
+      "diversion_365d": {
+        "default": "mdi:recycle"
+      },
+      "last_top_up": {
+        "default": "mdi:cash-plus"
+      },
+      "last_top_up_date": {
+        "default": "mdi:cash-clock"
+      },
+      "top_ups_this_month": {
+        "default": "mdi:cash-plus"
+      },
+      "top_ups_this_year": {
+        "default": "mdi:cash-plus"
+      },
+      "last_charge": {
+        "default": "mdi:cash-minus"
+      },
+      "charges_this_month": {
+        "default": "mdi:cash-minus"
+      },
+      "charges_last_month": {
+        "default": "mdi:cash-minus"
+      },
+      "charges_this_year": {
+        "default": "mdi:cash-minus"
+      },
+      "charges_tracked": {
+        "default": "mdi:cash-minus"
+      },
+      "top_up_page": {
+        "default": "mdi:web"
+      },
+      "bins": {
+        "default": "mdi:delete-variant"
+      },
+      "calendar_source": {
+        "default": "mdi:calendar-import"
+      },
+      "collection_count": {
+        "default": "mdi:counter"
+      }
     },
     "binary_sensor": {
-      "collection_today": { "default": "mdi:delete-alert" },
-      "collection_tomorrow": { "default": "mdi:delete-clock" },
-      "bin_collection_today": { "default": "mdi:delete-alert" },
-      "bin_collection_tomorrow": { "default": "mdi:delete-clock" }
+      "collection_today": {
+        "default": "mdi:delete-alert"
+      },
+      "collection_tomorrow": {
+        "default": "mdi:delete-clock"
+      },
+      "bin_collection_today": {
+        "default": "mdi:delete-alert"
+      },
+      "bin_collection_tomorrow": {
+        "default": "mdi:delete-clock"
+      }
     },
     "calendar": {
-      "all_collections": { "default": "mdi:delete-variant" },
-      "bin_calendar": { "default": "mdi:delete-variant" }
+      "all_collections": {
+        "default": "mdi:delete-variant"
+      },
+      "bin_calendar": {
+        "default": "mdi:delete-variant"
+      }
     },
-    "button": { "refresh": { "default": "mdi:refresh" } }
+    "button": {
+      "refresh": {
+        "default": "mdi:refresh"
+      }
+    }
   },
   "services": {
-    "refresh": { "service": "mdi:refresh" },
-    "import_calendar_pdf": { "service": "mdi:calendar-import" },
-    "clear_calendar": { "service": "mdi:calendar-remove" }
+    "refresh": {
+      "service": "mdi:refresh"
+    },
+    "import_calendar_pdf": {
+      "service": "mdi:calendar-import"
+    },
+    "clear_calendar": {
+      "service": "mdi:calendar-remove"
+    }
   }
 }

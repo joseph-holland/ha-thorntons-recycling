@@ -24,8 +24,22 @@ BACKOFF_BASE: Final = timedelta(minutes=15)
 BACKOFF_MAX: Final = timedelta(hours=6)
 
 STORAGE_VERSION: Final = 1
-# Balance readings kept for working out charges (about 2 years at 6-hourly).
-MAX_BALANCE_POINTS: Final = 3000
+# Balance readings younger than this are re-reconciled against the payment
+# history on every refresh; older intervals are finalised into the charge
+# ledger (the payment history only covers about 12 months).
+CHARGE_FINALISE_AFTER: Final = timedelta(days=35)
+# A fetched lift history this much smaller than the cache is treated as a
+# glitch rather than as deletions.
+HISTORY_SHRINK_LIMIT: Final = 0.8
+
+CONF_DAY_SWITCH: Final = "day_switch_time"
+DEFAULT_DAY_SWITCH: Final = "10:00:00"
+CONF_ALLOW_PARTIAL: Final = "allow_partial"
+
+# Limits for calendar PDFs (a real one is about 100 KB, one page).
+PDF_MAX_BYTES: Final = 5_000_000
+PDF_MAX_PAGES: Final = 12
+PDF_MAX_OPERATIONS: Final = 200_000
 
 PAY_URL: Final = "https://thorntonsrecycling.wis.ie/customer/paybills"
 PORTAL_URL: Final = "https://thorntonsrecycling.wis.ie/customer/collections"

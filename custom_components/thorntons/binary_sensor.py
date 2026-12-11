@@ -54,6 +54,7 @@ class LowBalanceSensor(ThorntonsEntity, BinarySensorEntity):
 
     _attr_translation_key = "low_balance"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
+    _live = True
 
     def __init__(self, coordinator: ThorntonsCoordinator) -> None:
         super().__init__(coordinator, "low_balance")

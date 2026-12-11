@@ -9,8 +9,8 @@ from custom_components.thorntons.analytics import (
     Periods,
     covers,
     diversion_rate,
-    infer_charge,
     next_collections,
+    reconcile_charges,
     sum_amounts,
     summarise_weights,
     top_ups,
@@ -146,20 +146,66 @@ def test_top_ups_and_sums() -> None:
     assert sum_amounts(t, datetime(2026, 1, 1, tzinfo=UTC), datetime(2026, 12, 1, tzinfo=UTC)) == 80
 
 
-def test_infer_charge() -> None:
+def test_reconcile_charges_basic() -> None:
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    readings = [BalancePoint(t0, 40.0), BalancePoint(t0 + timedelta(hours=6), 33.8)]
+    charges = reconcile_charges(readings, [])
+    assert [(c.amount, c.since) for c in charges] == [(6.2, t0)]
+
+
+def test_reconcile_top_up_and_charge_same_window() -> None:
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    readings = [BalancePoint(t0, 40.0), BalancePoint(t0 + timedelta(hours=6), 83.8)]
+    charges = reconcile_charges(readings, [_payment(t0 + timedelta(hours=1), 50)])
+    assert [c.amount for c in charges] == [6.2]
+
+
+def test_reconcile_top_up_only_and_outside_window() -> None:
     t0 = datetime(2026, 12, 1, tzinfo=UTC)
     t1 = t0 + timedelta(hours=6)
-    prev = BalancePoint(t0, 40.0)
-    # Balance fell 6.20 with no top-up: a charge.
-    charge = infer_charge(prev, BalancePoint(t1, 33.8), [])
-    assert charge is not None
-    assert charge.amount == 6.2
-    # A 50 top-up and a 6.20 charge in the same window.
-    charge = infer_charge(prev, BalancePoint(t1, 83.8), [_payment(t0 + timedelta(hours=1), 50)])
-    assert charge is not None
-    assert charge.amount == 6.2
-    # Top-up only: no charge.
-    assert infer_charge(prev, BalancePoint(t1, 90.0), [_payment(t0 + timedelta(hours=1), 50)]) is None
-    # Top-up outside the window is ignored.
-    assert infer_charge(prev, BalancePoint(t1, 40.0), [_payment(t0 - timedelta(hours=1), 50)]) is None
-    assert infer_charge(None, BalancePoint(t1, 40.0), []) is None
+    assert (
+        reconcile_charges([BalancePoint(t0, 40), BalancePoint(t1, 90)], [_payment(t0 + timedelta(hours=1), 50)]) == []
+    )
+    assert (
+        reconcile_charges([BalancePoint(t0, 40), BalancePoint(t1, 40)], [_payment(t0 - timedelta(hours=1), 50)]) == []
+    )
+    assert reconcile_charges([BalancePoint(t1, 40)], []) == []
+
+
+def test_payment_listed_late_does_not_leave_phantom_charge() -> None:
+    """Codex #1: balance read before a payment, payment history read after it."""
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    t1, t2 = t0 + timedelta(hours=6), t0 + timedelta(hours=12)
+    paid_at = t1 - timedelta(seconds=5)  # inside (t0, t1], but the t1 balance missed it
+    readings = [BalancePoint(t0, 40.0), BalancePoint(t1, 40.0), BalancePoint(t2, 90.0)]
+    assert reconcile_charges(readings, [_payment(paid_at, 50)]) == []
+
+
+def test_payment_appearing_late_in_history_is_reattributed() -> None:
+    """A payment missing from the history at first shows up on a later refresh."""
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    t1 = t0 + timedelta(hours=6)
+    readings = [BalancePoint(t0, 40.0), BalancePoint(t1, 83.8)]
+    # Before the payment is listed, the rise is an unexplained credit: no charge.
+    assert reconcile_charges(readings, []) == []
+    # Once listed, the real 6.20 charge appears.
+    assert [c.amount for c in reconcile_charges(readings, [_payment(t0 + timedelta(hours=1), 50)])] == [6.2]
+
+
+def test_old_credit_does_not_cancel_old_charges() -> None:
+    t0 = datetime(2026, 12, 1, tzinfo=UTC)
+    readings = [
+        BalancePoint(t0, 40.0),
+        BalancePoint(t0 + timedelta(days=1), 30.0),
+        BalancePoint(t0 + timedelta(days=20), 35.0),  # unexplained credit, outside the window
+    ]
+    assert [c.amount for c in reconcile_charges(readings, [])] == [10.0]
+
+
+def test_next_collections_day_switch() -> None:
+    schedule = [
+        CollectionDay(date(2026, 12, 11), WasteType.ORGANIC),
+        CollectionDay(date(2026, 12, 15), WasteType.GENERAL),
+    ]
+    assert next_collections(schedule, date(2026, 12, 11))[None] == date(2026, 12, 11)
+    assert next_collections(schedule, date(2026, 12, 11), include_today=False)[None] == date(2026, 12, 15)

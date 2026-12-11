@@ -44,7 +44,11 @@ variables:
     glass: "🔵 glass"
     other: "other"
   bins: >-
-    {{ state_attr(sensor, 'waste_types') | map('extract', labels) | list | join(' and ') }}
+    {% set ns = namespace(names=[]) %}
+    {% for t in state_attr(sensor, 'waste_types') or [] %}
+      {% set ns.names = ns.names + [labels[t] if t in labels else t] %}
+    {% endfor %}
+    {{ ns.names | join(' and ') if ns.names else 'bins' }}
   when: "{{ 'tomorrow' if 'tomorrow' in sensor else 'today' }}"
 actions:
   - domain: mobile_app

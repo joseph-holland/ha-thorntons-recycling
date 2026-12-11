@@ -16,7 +16,6 @@ from homeassistant.components.sensor import (
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfMass, UnitOfTime
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.util import dt as dt_util
 
 from .analytics import (
     Periods,
@@ -32,7 +31,7 @@ from .analytics import (
 from .const import PAY_URL
 from .coordinator import ThorntonsConfigEntry, ThorntonsCoordinator, ThorntonsData
 from .entity import ThorntonsEntity
-from .models import WASTE_TYPE_LABELS, WasteType
+from .models import WASTE_TYPE_ICONS, WASTE_TYPE_LABELS, WasteType
 
 WASTE_OPTIONS = [t.value for t in WasteType]
 
@@ -44,22 +43,20 @@ class ThorntonsSensorDescription(SensorEntityDescription):
     value_fn: Callable[[ThorntonsData, Periods], Any]
     attrs_fn: Callable[[ThorntonsData, Periods], dict[str, Any] | None] | None = None
     available_fn: Callable[[ThorntonsData, Periods], bool] | None = None
+    live: bool = False
+    """Shows a live account value: unavailable while Thorntons can't be reached."""
 
 
-def _today() -> date:
-    return dt_util.now().date()
-
-
-def _days_until(day: date | None) -> int | None:
-    return (day - _today()).days if day else None
+def _days_until(day: date | None, p: Periods) -> int | None:
+    return (day - p.today).days if day else None
 
 
 def _collections(data: ThorntonsData):
     return data.state.collections.values()
 
 
-def _next(data: ThorntonsData, waste_type: WasteType | None) -> date | None:
-    return next_collections(data.schedule, _today()).get(waste_type)
+def _next(data: ThorntonsData, waste_type: WasteType | None, p: Periods) -> date | None:
+    return next_collections(data.schedule, p.today, p.include_today).get(waste_type)
 
 
 def _currency(data: ThorntonsData) -> str:
@@ -72,6 +69,7 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
     ThorntonsSensorDescription(
         key="balance",
         translation_key="balance",
+        live=True,
         device_class=SensorDeviceClass.MONETARY,
         state_class=SensorStateClass.TOTAL,
         suggested_display_precision=2,
@@ -81,9 +79,9 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         key="next_collection",
         translation_key="next_collection",
         device_class=SensorDeviceClass.DATE,
-        value_fn=lambda d, p: _next(d, None),
+        value_fn=lambda d, p: _next(d, None, p),
         attrs_fn=lambda d, p: {
-            "waste_types": [t.value for t in types_on(d.schedule, n)] if (n := _next(d, None)) else []
+            "waste_types": [t.value for t in types_on(d.schedule, n)] if (n := _next(d, None, p)) else []
         },
     ),
     ThorntonsSensorDescription(
@@ -91,16 +89,16 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         translation_key="next_collection_type",
         device_class=SensorDeviceClass.ENUM,
         options=WASTE_OPTIONS,
-        value_fn=lambda d, p: types_on(d.schedule, n)[0].value if (n := _next(d, None)) else None,
+        value_fn=lambda d, p: types_on(d.schedule, n)[0].value if (n := _next(d, None, p)) else None,
         attrs_fn=lambda d, p: {
-            "all_types": [t.value for t in types_on(d.schedule, n)] if (n := _next(d, None)) else []
+            "all_types": [t.value for t in types_on(d.schedule, n)] if (n := _next(d, None, p)) else []
         },
     ),
     ThorntonsSensorDescription(
         key="days_until_next_collection",
         translation_key="days_until_next_collection",
         native_unit_of_measurement=UnitOfTime.DAYS,
-        value_fn=lambda d, p: _days_until(_next(d, None)),
+        value_fn=lambda d, p: _days_until(_next(d, None, p), p),
     ),
     ThorntonsSensorDescription(
         key="diversion_this_year",
@@ -151,7 +149,7 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         translation_key="last_charge",
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
-        value_fn=lambda d, p: d.state.charges[-1].amount if d.state.charges else None,
+        value_fn=lambda d, p: d.charges[-1].amount if d.charges else None,
         attrs_fn=lambda d, p: _charge_attrs(d),
     ),
     ThorntonsSensorDescription(
@@ -159,7 +157,7 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         translation_key="charges_this_month",
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
-        value_fn=lambda d, p: sum_amounts(d.state.charges, p.month_start),
+        value_fn=lambda d, p: sum_amounts(d.charges, p.month_start),
         available_fn=lambda d, p: _tracked_from(d, p.month_start),
         attrs_fn=lambda d, p: _charge_attrs(d),
     ),
@@ -168,7 +166,7 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         translation_key="charges_last_month",
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
-        value_fn=lambda d, p: sum_amounts(d.state.charges, p.last_month_start, p.month_start),
+        value_fn=lambda d, p: sum_amounts(d.charges, p.last_month_start, p.month_start),
         available_fn=lambda d, p: _tracked_from(d, p.last_month_start),
         attrs_fn=lambda d, p: _charge_attrs(d),
     ),
@@ -177,16 +175,17 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         translation_key="charges_this_year",
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
-        value_fn=lambda d, p: sum_amounts(d.state.charges, p.year_start),
+        value_fn=lambda d, p: sum_amounts(d.charges, p.year_start),
+        available_fn=lambda d, p: _tracked_from(d, p.year_start),
         attrs_fn=lambda d, p: _charge_attrs(d),
     ),
     ThorntonsSensorDescription(
         key="charges_tracked",
         translation_key="charges_tracked",
         device_class=SensorDeviceClass.MONETARY,
-        state_class=SensorStateClass.TOTAL_INCREASING,
+        state_class=SensorStateClass.TOTAL,
         suggested_display_precision=2,
-        value_fn=lambda d, p: round(sum(c.amount for c in d.state.charges), 2),
+        value_fn=lambda d, p: round(sum(c.amount for c in d.charges), 2),
         attrs_fn=lambda d, p: _charge_attrs(d),
     ),
     # Diagnostics
@@ -227,7 +226,7 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
 
 
 def _tracking_since(data: ThorntonsData) -> datetime | None:
-    return data.state.balances[0].at if data.state.balances else None
+    return data.state.tracking_since
 
 
 def _tracked_from(data: ThorntonsData, start: datetime) -> bool:
@@ -240,6 +239,7 @@ def _charge_attrs(data: ThorntonsData) -> dict[str, Any]:
     since = _tracking_since(data)
     return {
         "method": "inferred from balance changes",
+        "note": "a charge is dated when the integration first saw it, which can be a refresh or two after it happened",
         "tracking_since": since.isoformat() if since else None,
     }
 
@@ -298,7 +298,8 @@ WEIGHT_METRICS: tuple[WeightMetric, ...] = (
         key="weight_lifetime",
         translation_key="weight_lifetime",
         value_fn=lambda s: s.lifetime,
-        state_class=SensorStateClass.TOTAL_INCREASING,
+        # TOTAL, not TOTAL_INCREASING: the provider can correct weights downwards.
+        state_class=SensorStateClass.TOTAL,
     ),
     WeightMetric(
         key="collection_count",
@@ -306,7 +307,7 @@ WEIGHT_METRICS: tuple[WeightMetric, ...] = (
         value_fn=lambda s: s.count,
         unit=None,
         device_class=None,
-        state_class=SensorStateClass.TOTAL_INCREASING,
+        state_class=SensorStateClass.TOTAL,
         precision=None,
     ),
     WeightMetric(key="average_weight", translation_key="average_weight", value_fn=lambda s: s.average),
@@ -335,20 +336,18 @@ class ThorntonsSensor(ThorntonsEntity, SensorEntity):
     def __init__(self, coordinator: ThorntonsCoordinator, description: ThorntonsSensorDescription) -> None:
         super().__init__(coordinator, description.key)
         self.entity_description = description
-
-    def _periods(self) -> Periods:
-        return Periods.at(dt_util.utcnow(), dt_util.get_default_time_zone())
+        self._live = description.live
 
     @property
     def available(self) -> bool:
-        if not super().available or self.coordinator.data is None:
+        if not super().available:
             return False
         fn = self.entity_description.available_fn
-        return fn is None or fn(self.coordinator.data, self._periods())
+        return fn is None or fn(self.coordinator.data, self.periods())
 
     @property
     def native_value(self) -> Any:
-        return self.entity_description.value_fn(self.coordinator.data, self._periods())
+        return self.entity_description.value_fn(self.coordinator.data, self.periods())
 
     @property
     def native_unit_of_measurement(self) -> str | None:
@@ -359,7 +358,7 @@ class ThorntonsSensor(ThorntonsEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any] | None:
         fn = self.entity_description.attrs_fn
-        return fn(self.coordinator.data, self._periods()) if fn else None
+        return fn(self.coordinator.data, self.periods()) if fn else None
 
 
 class WeightSensor(ThorntonsEntity, SensorEntity):
@@ -377,25 +376,18 @@ class WeightSensor(ThorntonsEntity, SensorEntity):
         self._attr_state_class = metric.state_class
         self._attr_suggested_display_precision = metric.precision
 
-    def _summary(self) -> tuple[WeightSummary | None, Periods]:
-        periods = Periods.at(dt_util.utcnow(), dt_util.get_default_time_zone())
-        return summarise_weights(self.coordinator.data.state.collections.values(), periods, self.waste_type), periods
-
     @property
     def available(self) -> bool:
-        if not super().available or self.coordinator.data is None:
-            return False
-        if not self.coordinator.data.state.collections:
+        if not super().available or not self.coordinator.data.state.collections:
             return False
         needs = self.metric.needs_history_from
         if needs is None:
             return True
-        periods = Periods.at(dt_util.utcnow(), dt_util.get_default_time_zone())
-        return covers(self.coordinator.data.state.collections.values(), needs(periods))
+        return covers(self.coordinator.data.state.collections.values(), needs(self.periods()))
 
     @property
     def native_value(self) -> Any:
-        summary, _ = self._summary()
+        summary = summarise_weights(self.coordinator.data.state.collections.values(), self.periods(), self.waste_type)
         if summary is None:
             # History exists for other bins but none for this one: that's a
             # true zero for weights and counts, and unknown for "last" values.
@@ -415,10 +407,18 @@ class NextCollectionSensor(ThorntonsEntity, SensorEntity):
         self.waste_type = waste_type
         self._attr_translation_key = "next_bin_collection"
         self._attr_translation_placeholders = {"bin": WASTE_TYPE_LABELS[waste_type]}
+        self._attr_icon = WASTE_TYPE_ICONS[waste_type]
 
     @property
     def native_value(self) -> date | None:
-        return _next(self.coordinator.data, self.waste_type)
+        return _next(self.coordinator.data, self.waste_type, self.periods())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        # Both spellings, for templates and cards written for other waste integrations.
+        p = self.periods()
+        days = _days_until(_next(self.coordinator.data, self.waste_type, p), p)
+        return {"days_until": days, "daysTo": days}
 
 
 class DaysUntilSensor(ThorntonsEntity, SensorEntity):
@@ -434,7 +434,8 @@ class DaysUntilSensor(ThorntonsEntity, SensorEntity):
 
     @property
     def native_value(self) -> int | None:
-        return _days_until(_next(self.coordinator.data, self.waste_type))
+        p = self.periods()
+        return _days_until(_next(self.coordinator.data, self.waste_type, p), p)
 
 
 async def async_setup_entry(
