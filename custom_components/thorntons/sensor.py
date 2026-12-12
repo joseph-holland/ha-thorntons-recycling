@@ -158,8 +158,8 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
         value_fn=lambda d, p: sum_amounts(d.charges, p.month_start),
-        available_fn=lambda d, p: _tracked_from(d, p.month_start),
-        attrs_fn=lambda d, p: _charge_attrs(d),
+        available_fn=lambda d, p: _tracked_during(d, None),
+        attrs_fn=lambda d, p: _period_charge_attrs(d, p.month_start),
     ),
     ThorntonsSensorDescription(
         key="charges_last_month",
@@ -167,8 +167,8 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
         value_fn=lambda d, p: sum_amounts(d.charges, p.last_month_start, p.month_start),
-        available_fn=lambda d, p: _tracked_from(d, p.last_month_start),
-        attrs_fn=lambda d, p: _charge_attrs(d),
+        available_fn=lambda d, p: _tracked_during(d, p.month_start),
+        attrs_fn=lambda d, p: _period_charge_attrs(d, p.last_month_start),
     ),
     ThorntonsSensorDescription(
         key="charges_this_year",
@@ -176,8 +176,8 @@ ACCOUNT_SENSORS: tuple[ThorntonsSensorDescription, ...] = (
         device_class=SensorDeviceClass.MONETARY,
         suggested_display_precision=2,
         value_fn=lambda d, p: sum_amounts(d.charges, p.year_start),
-        available_fn=lambda d, p: _tracked_from(d, p.year_start),
-        attrs_fn=lambda d, p: _charge_attrs(d),
+        available_fn=lambda d, p: _tracked_during(d, None),
+        attrs_fn=lambda d, p: _period_charge_attrs(d, p.year_start),
     ),
     ThorntonsSensorDescription(
         key="charges_tracked",
@@ -229,10 +229,24 @@ def _tracking_since(data: ThorntonsData) -> datetime | None:
     return data.state.tracking_since
 
 
-def _tracked_from(data: ThorntonsData, start: datetime) -> bool:
-    """Charges are only known for periods that began after tracking started."""
+def _tracked_during(data: ThorntonsData, end: datetime | None) -> bool:
+    """True once tracking covers at least part of a period ending at ``end`` (None: now).
+
+    A period that began before tracking started shows the charges seen so far,
+    flagged ``complete: false``, rather than going unavailable for weeks.
+    """
     since = _tracking_since(data)
-    return since is not None and since <= start
+    return since is not None and (end is None or since < end)
+
+
+def _period_charge_attrs(data: ThorntonsData, start: datetime) -> dict[str, Any]:
+    since = _tracking_since(data)
+    complete = since is not None and since <= start
+    return {
+        **_charge_attrs(data),
+        "complete": complete,
+        "counting_since": (start if complete or since is None else since).isoformat(),
+    }
 
 
 def _charge_attrs(data: ThorntonsData) -> dict[str, Any]:
@@ -406,7 +420,8 @@ class NextCollectionSensor(ThorntonsEntity, SensorEntity):
         super().__init__(coordinator, f"{waste_type.value}_next_collection")
         self.waste_type = waste_type
         self._attr_translation_key = "next_bin_collection"
-        self._attr_translation_placeholders = {"bin": WASTE_TYPE_LABELS[waste_type]}
+        # Mid-sentence placeholder: "Next general waste collection"
+        self._attr_translation_placeholders = {"bin": WASTE_TYPE_LABELS[waste_type].lower()}
         self._attr_icon = WASTE_TYPE_ICONS[waste_type]
 
     @property
@@ -430,7 +445,7 @@ class DaysUntilSensor(ThorntonsEntity, SensorEntity):
         super().__init__(coordinator, f"{waste_type.value}_days_until")
         self.waste_type = waste_type
         self._attr_translation_key = "days_until_bin"
-        self._attr_translation_placeholders = {"bin": WASTE_TYPE_LABELS[waste_type]}
+        self._attr_translation_placeholders = {"bin": WASTE_TYPE_LABELS[waste_type].lower()}
 
     @property
     def native_value(self) -> int | None:

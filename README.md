@@ -7,6 +7,8 @@ your top-ups, using the same account number and PIN as the Thorntons app.
 
 Unofficial: not affiliated with or endorsed by Thorntons Recycling.
 
+![Bin weights per month and per year, imported into Home Assistant's long-term statistics](https://raw.githubusercontent.com/joseph-holland/ha-thorntons-recycling/main/docs/images/weights.png)
+
 ## What you get
 
 * **Calendars**: one for all collections and one per bin, as all-day events.
@@ -138,12 +140,14 @@ The integration uses the Thorntons mobile app's API. Details are in
 * **Charges** per lift, pricing plans and weight allowances aren't
   available from that API. The integration works out charges from balance
   changes it sees (balance before + top-ups − balance after), starting
-  from when you install it, and re-checks the last 35 days on every
-  refresh so a top-up that shows up late doesn't leave a phantom charge.
-  A charge is dated when the integration saw it, which can be a refresh
-  after it happened. "Charges this month", "last month" and "this year"
-  stay unavailable until a whole period has been tracked. Charges aren't
-  split by bin.
+  from when you install it, and recomputes them from all the readings it
+  has kept on every refresh, so a top-up that shows up late doesn't leave
+  a phantom charge. A charge is dated when the integration saw it, which
+  can be a refresh after it happened. "Charges this month" and "this
+  year" show what has been seen so far, with a `complete: false`
+  attribute and `counting_since` until a whole period has been tracked;
+  "Charges last month" is unavailable only if tracking hadn't started
+  during that month. Charges aren't split by bin.
 * **Top-ups** history covers roughly the last 12 months.
 * The **calendar** comes from the PDF; the app API's calendar endpoint
   returns errors.

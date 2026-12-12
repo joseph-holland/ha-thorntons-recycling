@@ -79,9 +79,14 @@ async def test_setup_creates_entities(hass: HomeAssistant, mock_entry, mock_clie
     assert _state(hass, "last_top_up").state == "50.0"
     assert _state(hass, "top_ups_this_year").state == "50.0"
     assert _state(hass, "top_up_page").state.startswith("https://thorntonsrecycling.wis.ie/")
-    # Charge tracking only starts now, so no full month or year is known yet.
-    assert _state(hass, "charges_this_month").state == "unavailable"
-    assert _state(hass, "charges_this_year").state == "unavailable"
+    # Charge tracking only starts now: this month and year show what's been seen so
+    # far, flagged incomplete; last month had no tracking at all, so it's unavailable.
+    this_month = _state(hass, "charges_this_month")
+    assert this_month.state == "0.0"
+    assert this_month.attributes["complete"] is False
+    assert this_month.attributes["counting_since"] == this_month.attributes["tracking_since"]
+    assert _state(hass, "charges_this_year").attributes["complete"] is False
+    assert _state(hass, "charges_last_month").state == "unavailable"
     assert _state(hass, "charges_tracked").state == "0"
 
     assert _state(hass, "low_balance", "binary_sensor").state == "off"
@@ -422,3 +427,32 @@ async def test_remove_clears_statistics(hass: HomeAssistant, mock_entry, mock_cl
         await hass.config_entries.async_remove(mock_entry.entry_id)
         await hass.async_block_till_done()
     clear.assert_called_once()
+
+
+async def test_charge_periods_complete_once_tracked_from_start(
+    hass: HomeAssistant, mock_entry, mock_client, freezer: FrozenDateTimeFactory
+) -> None:
+    """A month that began after tracking started is complete; the one before isn't."""
+    from dataclasses import replace
+
+    await _setup(hass, mock_entry)
+    account = mock_client.async_get_account.return_value
+    start = account.balance
+    coordinator = mock_entry.runtime_data
+
+    async def balance_at(when: str, balance: float) -> None:
+        freezer.move_to(when)
+        mock_client.async_get_account.return_value = replace(account, balance=balance)
+        await coordinator.async_refresh()
+        await hass.async_block_till_done()
+
+    await balance_at("2026-12-20 12:00:00+00:00", start - 7.5)  # a December charge
+    await balance_at("2027-01-05 12:00:00+00:00", start - 10.0)  # a January charge
+    this_month = _state(hass, "charges_this_month")
+    assert float(this_month.state) == 2.5
+    assert this_month.attributes["complete"] is True
+    assert this_month.attributes["counting_since"].startswith("2027-01-01")
+    last_month = _state(hass, "charges_last_month")
+    assert float(last_month.state) == 7.5
+    assert last_month.attributes["complete"] is False
+    assert float(_state(hass, "charges_tracked").state) == 10.0
